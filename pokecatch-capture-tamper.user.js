@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.5.8
+// @version      2.5.9
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -314,8 +314,9 @@
     var XP_ACTIVE_OPTS = [1, 1.1, 1.5, 2, 5, 10, 20, 50];
     var XP_BUDDY_OPTS = [1, 1.3, 1.5, 2, 5, 10, 20, 50];
     var XP_OFFLINE_OPTS = [1, 1.2, 1.5, 2, 5, 10, 20, 50];
-    // 经验页「填写 + 下拉」组合控件：左输入框自由填写，右下拉选常用档位
-    var XP_COMBO_KEYS = ['wins', 'scale', 'activeBonus', 'buddyMult', 'offlineMult'];
+    // 「填写 + 下拉」组合控件：左输入框自由填写，右下拉选常用档位（经验页 5 项 + 口味页彩色方块每次增加点数）
+    var COMBO_KEYS = ['wins', 'scale', 'activeBonus', 'buddyMult', 'offlineMult', 'tasteBoostGain'];
+    var TASTE_BOOST_OPTS = [1, 2, 3, 5, 10, 25]; // 每次使用彩色方块增加的点数（原版 1；满 25 点 = +20%）
     var BOSS_GEM_OPTS = [1, 3, 5, 10, 25, 50, 75, 100];
 
     function optHtml(list, fmt) {
@@ -396,6 +397,8 @@
         // 口味：给予彩虹方块（mystery-candy）后固定为选定口味（TASTES.draw 拦截）
         // tasteLike = 喜欢的属性（对应 +10%）；tasteHate = 不喜欢的属性（−20%，空串 = 随机避开喜欢）
         tasteOn: false, tasteLike: 'atk', tasteHate: '',
+        // 彩色宝可方块（taste-*）增强：每次使用增加的点数（原版 1；满 25 点 = +20%），仅改写 TASTES.feed 返回的 up
+        tasteBoostOn: false, tasteBoostGain: 5,
         // 孵蛋：自动检查寄养屋孵化器，已到时间的蛋自动 openEgg → hatchEgg 并领取宝可梦
         // hatchCastSun/Rain/Snow/Normal = 漂浮泡泡 4 种形态各自的孵化开关（默认全开 = 不限制）
         hatchOn: true, hatchCastSun: true, hatchCastRain: true, hatchCastSnow: true, hatchCastNormal: true,
@@ -649,8 +652,9 @@
     var farmForceNow = false;  // 下次安全时立即强制生成定点石（开启循环 / 换目标 / 刷新后）
     var farmSpotLog = [];      // 最近游戏 Mega.spot 调用记录（用于诊断）
     var farmSpotPatch = null;  // Mega.spot 探针包装：{ mod, orig }
-    var tasteMod = null;       // __seal 暴露的 TASTES 模块（含 draw / BASE / mult）
+    var tasteMod = null;       // __seal 暴露的 TASTES 模块（含 draw / feed / BASE / mult）
     var tastePatch = null;     // TASTES.draw 包装：{ mod, orig, wrapped }
+    var tasteFeedPatch = null; // TASTES.feed 包装：{ mod, orig, wrapped }（彩色方块每次使用增加点数）
     var slotPatch = null;      // Game.fixedRoll 包装（老虎机指定结果）：{ mod, orig, wrapped }
     var slotStopsCache = { key: '', val: null }; // 目标三连 → 停轮方案缓存
     var pachiPatch = null;     // Game.coinOut 包装（弹珠台奖池进度直接达标）：{ mod, orig, wrapped }
@@ -6518,7 +6522,7 @@
     var CAP_KEYS = ['CAPTURE_BONUS', 'CAPTURE_MAX', 'LEGENDARY_CAPTURE_RATE'];
     var XP_KEYS = ['XP_WINS_PER_LEVEL', 'XP_SCALE', 'XP_ACTIVE_BONUS', 'BUDDY_XP_MULT', 'OFFLINE_XP_MULT'];
     var DROP_INPUT_KEYS = ['wildMult', 'geodePct', 'chapterPct', 'chapterShinyPct', 'ugLootMult', 'ugWallRolls', 'ugGuardRolls'];
-    var STATE_KEYS = ['bonus', 'max', 'legend'].concat(EXTRA_CAP_KEYS, ['wins', 'scale', 'activeBonus', 'buddyMult', 'offlineMult'], DROP_INPUT_KEYS, ['shinyDen']);
+    var STATE_KEYS = ['bonus', 'max', 'legend'].concat(EXTRA_CAP_KEYS, ['wins', 'scale', 'activeBonus', 'buddyMult', 'offlineMult', 'tasteBoostGain'], DROP_INPUT_KEYS, ['shinyDen']);
     // 放在 STATE_KEYS 等初始化之后，loadState 才能读到已保存的设置
     var state = loadState();
     PRED_FOLD = state.predFold || PRED_FOLD;
@@ -6774,6 +6778,8 @@
                 if (typeof o.tasteOn === 'boolean') out.tasteOn = o.tasteOn;
                 if (TASTE_STATS.indexOf(o.tasteLike) >= 0) out.tasteLike = o.tasteLike;
                 if (o.tasteHate === '' || TASTE_STATS.indexOf(o.tasteHate) >= 0) out.tasteHate = o.tasteHate;
+                if (typeof o.tasteBoostOn === 'boolean') out.tasteBoostOn = o.tasteBoostOn;
+                if (!(num(out.tasteBoostGain, 0) > 0)) out.tasteBoostGain = DEFAULTS.tasteBoostGain;
                 // 孵蛋
                 if (typeof o.hatchOn === 'boolean') out.hatchOn = o.hatchOn;
                 // 配队推荐：模式 / 档位 / 策略 / 参考章节
@@ -6945,9 +6951,10 @@
     }
     Object.defineProperty = function defineProperty(obj, prop, desc) {
         try {
-            // Adventure.step / TASTES.draw / EventTeam.open / Game.fixedRoll / Game.coinOut / Mega.give / Mega.found：
+            // Adventure.step / TASTES.draw / TASTES.feed / EventTeam.open / Game.fixedRoll / Game.coinOut / Mega.give / Mega.found：
             // 跳过游戏 Xu() 只读 getter 锁定，保留可写以供包装
             if (((prop === 'step' && isAdventureModule(obj)) || (prop === 'draw' && isTastesModule(obj)) ||
+                 (prop === 'feed' && isTastesModule(obj)) ||
                  (prop === 'open' && isEventTeamModule(obj)) || (prop === 'fixedRoll' && isGameModule(obj)) ||
                  (prop === 'coinOut' && isGameModule(obj)) || (prop === 'give' && isMegaModule(obj)) ||
                  (prop === 'found' && isMegaModule(obj))) &&
@@ -8299,12 +8306,82 @@
     function tasteInstalled() {
         return !!(tasteMod && tastePatch && tastePatch.mod === tasteMod && tasteMod.draw === tastePatch.wrapped);
     }
+    function tasteFeedInstalled() {
+        return !!(tasteMod && tasteFeedPatch && tasteFeedPatch.mod === tasteMod && tasteMod.feed === tasteFeedPatch.wrapped);
+    }
+    function tasteBoostGainVal() {
+        var g = num(state.tasteBoostGain, DEFAULTS.tasteBoostGain);
+        return g > 0 ? g : DEFAULTS.tasteBoostGain;
+    }
+
+    // 彩色方块增强：原版 TASTES.feed 每次只给 up[属性] +1；开启后额外补到每次 +gain 点。
+    // 仍遵守游戏上限：单属性 up ≤ MAX(25) 且各属性加成总和 ≤ CAP(0.2)，保证存档通过 TASTES.valid 且可重载。
+    function tasteBoostFeedResult(tm, flavor, res) {
+        if (!res || res.no || !res.t || !res.t.up) return res;
+        if (TASTE_STATS.indexOf(flavor) < 0) return res;
+        var gain = tasteBoostGainVal();
+        if (!(gain > 1.000001)) return res;
+        var cur = num(res.t.up[flavor], 0);
+        if (!(cur > 0)) return res;
+        var effFn = tm.eff, finvFn = tm.finv;
+        if (typeof effFn !== 'function' || typeof finvFn !== 'function') return res;
+        var capTotal = +effFn(1e9);      // 满档总加成（原版 CONFIG.TASTES.CAP = 0.2）
+        var maxRaw = +finvFn(capTotal);  // 单一属性满档所需点数（原版 MAX = 25）
+        if (!(capTotal > 0) || !(maxRaw > 0)) return res;
+        var otherEff = 0;
+        for (var i = 0; i < TASTE_STATS.length; i++) {
+            var st = TASTE_STATS[i];
+            if (st === flavor) continue;
+            var ov = num(res.t.up[st], 0);
+            if (ov > 0) otherEff += +effFn(ov) || 0;
+        }
+        var room = capTotal - otherEff;
+        var capRaw = room > 0 ? +finvFn(room) : 0;
+        var want = Math.min(maxRaw, capRaw, cur + (gain - 1));
+        want = Math.round(want * 1e6) / 1e6;
+        if (want > cur + 1e-9) res.t.up[flavor] = want;
+        return res;
+    }
+
+    // 包装 TASTES.feed（__seal 锁定时跳过 feed 锁定）：仅开关开启时追加点数，关闭 / 异常原样返回
+    function tasteFeedInstall() {
+        var tm = (sealMod && sealMod.TASTES) || tasteMod;
+        if (!tm) return false;
+        tasteMod = tm;
+        if (typeof tm.feed !== 'function') return false;
+        if (tm.feed.__pcTasteFeedWrap && tm.feed.__pcTasteFeedWrap.mod === tm) {
+            tasteFeedPatch = tm.feed.__pcTasteFeedWrap;
+            return true;
+        }
+        var orig = tm.feed;
+        var wrapped = function (taste, flavor) {
+            var res = orig.apply(this, arguments);
+            if (!state.tasteBoostOn) return res;
+            try { return tasteBoostFeedResult(tm, flavor, res); } catch (e) { return res; }
+        };
+        var patch = { mod: tm, orig: orig, wrapped: wrapped };
+        wrapped.__pcTasteFeedWrap = patch;
+        try { tm.feed = wrapped; } catch (e) { /* ignore */ }
+        if (tm.feed !== wrapped) {
+            try {
+                origDefineProperty(tm, 'feed', {
+                    value: wrapped, writable: true, configurable: true, enumerable: true
+                });
+            } catch (e) { /* ignore */ }
+        }
+        if (tm.feed === wrapped) {
+            tasteFeedPatch = patch;
+            return true;
+        }
+        return false;
+    }
 
     // 包装 TASTES.draw：开关开启时强制返回设定口味，关闭 / 异常时回退原版随机
     function tasteInstall() {
         var tm = sealMod && sealMod.TASTES;
         if (!tm) return false;
         tasteMod = tm;
+        try { tasteFeedInstall(); } catch (e) { /* ignore */ }
         if (typeof tm.draw !== 'function') return false;
         if (tm.draw.__pcTasteWrap && tm.draw.__pcTasteWrap.mod === tm) {
             tastePatch = tm.draw.__pcTasteWrap;
@@ -8338,13 +8415,28 @@
     }
 
     function tasteInfoText() {
-        if (!state.tasteOn) return '未启用 · 按原版随机';
-        if (!sealMod || !sealMod.TASTES) return '等待口味模块';
-        if (!tasteInstalled()) return '未接管 TASTES.draw · 请刷新重试';
-        var like = TASTE_STATS.indexOf(state.tasteLike) >= 0 ? state.tasteLike : DEFAULTS.tasteLike;
-        var hate = state.tasteHate;
-        var hateTxt = (TASTE_STATS.indexOf(hate) >= 0 && hate !== like) ? TASTE_NAMES[hate] : '随机（避开喜欢）';
-        return '已启用 · 喜欢 ' + TASTE_NAMES[like] + '（×1.1）· 不喜欢 ' + hateTxt + '（×0.8）';
+        var base;
+        if (!state.tasteOn) base = '未启用 · 按原版随机';
+        else if (!sealMod || !sealMod.TASTES) base = '等待口味模块';
+        else if (!tasteInstalled()) base = '未接管 TASTES.draw · 请刷新重试';
+        else {
+            var like = TASTE_STATS.indexOf(state.tasteLike) >= 0 ? state.tasteLike : DEFAULTS.tasteLike;
+            var hate = state.tasteHate;
+            var hateTxt = (TASTE_STATS.indexOf(hate) >= 0 && hate !== like) ? TASTE_NAMES[hate] : '随机（避开喜欢）';
+            base = '已启用 · 喜欢 ' + TASTE_NAMES[like] + '（×1.1）· 不喜欢 ' + hateTxt + '（×0.8）';
+        }
+        var boost;
+        if (!state.tasteBoostOn) boost = '彩色方块增强：关闭（原版每次 +1 点）';
+        else if (!sealMod || !sealMod.TASTES) boost = '彩色方块增强：等待口味模块';
+        else if (!tasteFeedInstalled()) boost = '彩色方块增强：未接管 TASTES.feed · 请刷新重试';
+        else {
+            var g = tasteBoostGainVal();
+            var gTxt = String(Math.round(g * 1e6) / 1e6);
+            boost = g >= 25 - 1e-9
+                ? '彩色方块增强：每次 +' + gTxt + ' 点（一次满档 +20%）'
+                : '彩色方块增强：每次 +' + gTxt + ' 点（原版 +1，满 25 点 = +20%）';
+        }
+        return base + ' · ' + boost;
     }
     function renderTaste() {
         if (!ui) return;
@@ -8358,6 +8450,11 @@
         if (ui.swrowTaste) ui.swrowTaste.classList.toggle('dis', !state.tasteOn);
         if (ui.tasteLikeRow) ui.tasteLikeRow.classList.toggle('dis', !state.tasteOn);
         if (ui.tasteHateRow) ui.tasteHateRow.classList.toggle('dis', !state.tasteOn);
+        if (ui.tasteBoostOn) ui.tasteBoostOn.checked = !!state.tasteBoostOn;
+        var bg = tasteBoostGainVal();
+        if (ui.tasteBoostGain) setCtrlValue(ui.tasteBoostGain, bg);
+        if (ui.xpPicks && ui.xpPicks.tasteBoostGain) setCtrlValue(ui.xpPicks.tasteBoostGain, bg);
+        if (ui.tasteBoostRow) ui.tasteBoostRow.classList.toggle('dis', !state.tasteBoostOn);
         if (ui.tasteInfo) ui.tasteInfo.textContent = tasteInfoText();
     }
 
@@ -14677,6 +14774,15 @@
                 }).join('') + '</select>',
             '        </div>',
             '      </div>',
+            '      <div class="swrow" id="swrowTasteBoost">',
+            '        <span class="lab">彩色宝可方块增强<small>每次使用彩色方块提升更多（原版每次 +1 点，满 25 点 = +20%）</small></span>',
+            '        <label class="sw" title="彩色宝可方块增强开关"><input type="checkbox" id="tasteBoostOn"><span class="sl"></span></label>',
+            '      </div>',
+            '      <div class="card">',
+            '        <div class="row" id="tasteBoostRow">',
+            '          <span class="k">每次使用增加点数<small>原版 1 点 · 可填写或下拉选择</small></span>' + xpComboHtml('tasteBoostGain', TASTE_BOOST_OPTS),
+            '        </div>',
+            '      </div>',
             '      <div class="enc-spinfo" id="tasteInfo"></div>',
             '    </div>',
             // ---------------- 游戏城页（三级：老虎机 / 弹珠台 / 推币机）
@@ -14893,6 +14999,9 @@
             tasteHate: root.getElementById('tasteHate'),
             tasteLikeRow: root.getElementById('tasteLikeRow'),
             tasteHateRow: root.getElementById('tasteHateRow'),
+            tasteBoostOn: root.getElementById('tasteBoostOn'),
+            tasteBoostGain: root.getElementById('tasteBoostGain'),
+            tasteBoostRow: root.getElementById('tasteBoostRow'),
             tasteInfo: root.getElementById('tasteInfo'),
             swrowFarm: root.getElementById('swrowFarm'),
             farmOn: root.getElementById('farmOn'),
@@ -14989,7 +15098,7 @@
         STATE_KEYS.forEach(function (k) {
             ui.inputs[k] = root.getElementById(k);
         });
-        XP_COMBO_KEYS.forEach(function (k) {
+        COMBO_KEYS.forEach(function (k) {
             ui.xpPicks[k] = root.getElementById(k + 'Pick');
         });
         UG_ITEMS.forEach(function (it) {
@@ -15561,6 +15670,11 @@
             saveState();
             render();
         });
+        if (ui.tasteBoostOn) ui.tasteBoostOn.addEventListener('change', function () {
+            state.tasteBoostOn = !!ui.tasteBoostOn.checked;
+            saveState();
+            render();
+        });
 
         // 孵蛋页：自动孵蛋开关 / 立即检查
         if (ui.hatchOn) ui.hatchOn.addEventListener('change', function () {
@@ -15619,18 +15733,18 @@
             var el = ui.inputs[key];
             el.addEventListener('change', function () { commitInput(key, mode, el.value); });
         }
-        // 经验页下拉档位：选中后写入对应输入框并立即生效
-        XP_COMBO_KEYS.forEach(function (k) {
+        // 经验 / 口味页下拉档位：选中后写入对应输入框并立即生效
+        COMBO_KEYS.forEach(function (k) {
             var pick = ui.xpPicks[k];
             if (!pick) return;
             pick.addEventListener('change', function () {
-                commitInput(k, k === 'wins' || k === 'scale' ? 'pos' : 'nonneg', pick.value);
+                commitInput(k, k === 'wins' || k === 'scale' || k === 'tasteBoostGain' ? 'pos' : 'nonneg', pick.value);
             });
         });
         ['bonus', 'max', 'legend', 'activeBonus', 'buddyMult', 'offlineMult', 'wildMult', 'ugLootMult'].forEach(function (k) {
             bindInput(k, 'nonneg');
         });
-        ['wins', 'scale'].forEach(function (k) { bindInput(k, 'pos'); });
+        ['wins', 'scale', 'tasteBoostGain'].forEach(function (k) { bindInput(k, 'pos'); });
         ['ugWallRolls', 'ugGuardRolls'].forEach(function (k) { bindInput(k, 'int0'); });
         ['geodePct', 'chapterPct', 'chapterShinyPct', 'roamPct', 'worldPct', 'raidPct', 'chromaPct', 'fixedPct'].forEach(function (k) {
             bindInput(k, 'pct');
@@ -16475,7 +16589,8 @@
         if (ui.farmStaticForce) ui.farmStaticForce.checked = !!state.farmStaticForce;
         if (ui.tasteOn) ui.tasteOn.checked = !!state.tasteOn;
         if (ui.tasteLike) ui.tasteLike.value = TASTE_STATS.indexOf(state.tasteLike) >= 0 ? state.tasteLike : DEFAULTS.tasteLike;
-        if (ui.tasteHate) ui.tasteHate.value = TASTE_STATS.indexOf(state.tasteHate) >= 0 ? state.tasteHate : '';
+        if (ui.tasteHate) ui.tasteHate.value = state.tasteHate === '' || TASTE_STATS.indexOf(state.tasteHate) >= 0 ? state.tasteHate : '';
+        if (ui.tasteBoostOn) ui.tasteBoostOn.checked = !!state.tasteBoostOn;
         if (ui.hatchOn) ui.hatchOn.checked = !!state.hatchOn;
         CASTFORM_FLAGS.forEach(function (cf) {
             if (ui[cf.key]) ui[cf.key].checked = hatchCastFlagOn(cf);
@@ -16483,7 +16598,7 @@
         STATE_KEYS.forEach(function (k) {
             if (ui.inputs[k]) setCtrlValue(ui.inputs[k], state[k]);
         });
-        XP_COMBO_KEYS.forEach(function (k) {
+        COMBO_KEYS.forEach(function (k) {
             if (ui.xpPicks && ui.xpPicks[k]) setCtrlValue(ui.xpPicks[k], state[k]);
         });
         ugShownBand = ugBandOf(state.ugBand);
@@ -16635,7 +16750,7 @@
         ui.swrowDrop.classList.toggle('dis', !state.dropOn);
         if (ui.swrowEnc) ui.swrowEnc.classList.toggle('dis', !state.encOn);
         if (ui.swrowShiny) ui.swrowShiny.classList.toggle('dis', !state.shinyOn);
-        var anyOn = state.capOn || state.xpOn || state.dropOn || state.encOn || state.shinyOn || state.farmOn || state.tasteOn || state.hatchOn || state.slotOn || state.pachiFillOn || state.pushOn;
+        var anyOn = state.capOn || state.xpOn || state.dropOn || state.encOn || state.shinyOn || state.farmOn || state.tasteOn || state.tasteBoostOn || state.hatchOn || state.slotOn || state.pachiFillOn || state.pushOn;
         ui.dot.className = 'dot ' + (!cfg ? '' : anyOn ? 'on' : 'off');
 
         if (cfg) {
@@ -16648,6 +16763,7 @@
                 if (state.dropOn) onNames.push('掉落');
                 if (state.farmOn) onNames.push('循环');
                 if (state.tasteOn) onNames.push('口味');
+                if (state.tasteBoostOn) onNames.push('方块增强');
                 if (state.hatchOn) onNames.push('孵蛋');
                 if (state.slotOn) onNames.push('老虎机');
                 if (state.pachiFillOn) onNames.push('弹珠台进度');
