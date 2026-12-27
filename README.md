@@ -2,7 +2,7 @@
 
 非官方第三方 Tampermonkey 用户脚本，为 [PokeCatch](https://pokecatch-online.app/) 提供配队预测、自动循环与数值修改等辅助功能。
 
-> 当前版本：**v2.5.9** · 适用站点：`pokecatch-online.app`
+> 当前版本：**v2.5.10** · 适用站点：`pokecatch-online.app`
 >
 > 仓库地址：<https://github.com/x1248322424-lang/pokecatch-helper>
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.5.9
+// @version      2.5.10
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -6951,15 +6951,20 @@
     }
     Object.defineProperty = function defineProperty(obj, prop, desc) {
         try {
-            // Adventure.step / TASTES.draw / TASTES.feed / EventTeam.open / Game.fixedRoll / Game.coinOut / Mega.give / Mega.found：
-            // 跳过游戏 Xu() 只读 getter 锁定，保留可写以供包装
-            if (((prop === 'step' && isAdventureModule(obj)) || (prop === 'draw' && isTastesModule(obj)) ||
+            // 游戏锁定函数有两种写法：
+            //   旧版：{ get: fn, set: fn, configurable: false }（只读 getter）
+            //   2026-12-27 新版：{ writable: false, configurable: false }（改写原属性为只读）
+            // 对下列需要包装的方法，跳过锁定，保留可写以供接管。
+            var lockDesc = !!(desc && typeof desc === 'object' && !('value' in desc) &&
+                ((typeof desc.get === 'function' && typeof desc.set === 'function') ||
+                    (!('get' in desc) && !('set' in desc) && desc.writable === false && desc.configurable === false)));
+            if (lockDesc &&
+                ((prop === 'step' && isAdventureModule(obj)) ||
+                 (prop === 'draw' && isTastesModule(obj)) ||
                  (prop === 'feed' && isTastesModule(obj)) ||
                  (prop === 'open' && isEventTeamModule(obj)) || (prop === 'fixedRoll' && isGameModule(obj)) ||
                  (prop === 'coinOut' && isGameModule(obj)) || (prop === 'give' && isMegaModule(obj)) ||
-                 (prop === 'found' && isMegaModule(obj))) &&
-                desc && typeof desc === 'object' && !('value' in desc) &&
-                typeof desc.get === 'function' && typeof desc.set === 'function') {
+                 (prop === 'found' && isMegaModule(obj)))) {
                 return obj;
             }
         } catch (e) { /* ignore */ }
