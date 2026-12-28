@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.5.10
+// @version      2.5.11
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -1017,7 +1017,21 @@
     // 宝可方块首领轮换池（side_modes.bloc_boss_ids / config.BLOC_BOSS.BOSSES）
     var REC_BLOC_BOSSES = [143,217,463,631,317,89,518,321,71,450,306,604,473,297,214,279];
     // 地下通道主题：key 中文名 属性列表
-    var REC_UG_THEMES = [["flooded","水淹",["water","grass","electric"]],["volcanic","火山",["fire","rock","ground"]],["crystal","水晶",["ice","psychic","steel"]],["dark","幽暗",["ghost","dark","poison"]],["ancient","远古",["dragon","fighting","fairy"]],["galleries","坑道",["normal","bug","flying"]]]
+    // 地下通道主题：key 中文名 属性列表（游戏 2026-12 更新后由 6 个扩到 12 个：新增繁茂/工业/冰封/骨冢/藏身处/陨石）
+    var REC_UG_THEMES = [
+        ["flooded", "水淹", ["water", "grass", "electric"]],
+        ["volcanic", "火山", ["fire", "rock", "ground"]],
+        ["crystal", "水晶", ["ice", "psychic", "steel"]],
+        ["dark", "幽暗", ["ghost", "dark", "poison"]],
+        ["ancient", "远古", ["dragon", "fighting", "fairy"]],
+        ["galleries", "坑道", ["normal", "bug", "flying"]],
+        ["lush", "繁茂", ["grass", "bug", "fairy"]],
+        ["industrial", "工业", ["electric", "steel", "poison"]],
+        ["frozen", "冰封", ["ice", "water", "flying"]],
+        ["ossuary", "骨冢", ["ghost", "ground", "rock"]],
+        ["hideout", "藏身处", ["fighting", "dark", "normal"]],
+        ["meteor", "陨石", ["dragon", "fire", "psychic"]]
+    ];
     // 对战塔开拓头脑：floor 名称（每 10 层一位）
     var REC_TOWER_BRAINS = [[10,"Anabel"],[20,"Noland"],[30,"Greta"],[40,"Tucker"],[50,"Lucy"],[60,"Spenser"],[70,"Brandon"],[80,"桄榔"],[90,"捩木"],[100,"大丽"],[110,"石兰"],[120,"青葙"],[130,"北尚"],[140,"南厦"],[150,"夜妮"],[160,"昼珠"],[170,"夕丝"],[180,"朝蜜"]]
     // 糖果工厂进度：value 标签 敌方池上限（0=多进度混合 721）
@@ -1185,10 +1199,31 @@
         for (var i = 0; i < REC_CANDY_PROG.length; i++) if (REC_CANDY_PROG[i][0] === s) return REC_CANDY_PROG[i];
         return null;
     }
+    // 游戏运行时地下通道主题表（CONFIG.UNDERGROUND.THEMES）：后续版本再新增主题也能读到 key / 属性
+    function recUgGameThemes() {
+        try {
+            var l = sealMod && sealMod.CONFIG && sealMod.CONFIG.UNDERGROUND && sealMod.CONFIG.UNDERGROUND.THEMES;
+            if (Array.isArray(l) && l.length) return l;
+        } catch (e) { /* ignore */ }
+        return null;
+    }
+    // 主题解析：优先用游戏实时主题表（属性以游戏为准），中文名优先取内置表；未知新主题也不会被当成默认坑道
     function recUgThemeInfo(key) {
         var s = String(key == null ? '' : key);
-        for (var i = 0; i < REC_UG_THEMES.length; i++) if (REC_UG_THEMES[i][0] === s) return REC_UG_THEMES[i];
-        return null;
+        if (!s) return null;
+        var zh = null;
+        for (var i = 0; i < REC_UG_THEMES.length; i++) if (REC_UG_THEMES[i][0] === s) { zh = REC_UG_THEMES[i]; break; }
+        var gl = recUgGameThemes();
+        if (gl) {
+            for (var j = 0; j < gl.length; j++) {
+                var g = gl[j];
+                if (g && String(g.key) === s) {
+                    var types = (Array.isArray(g.types) && g.types.length) ? g.types.slice() : (zh ? zh[2].slice() : []);
+                    return [s, zh ? zh[1] : String(g.name || s), types];
+                }
+            }
+        }
+        return zh;
     }
     function recRaidBossList(sub, typeKey) {
         var box = REC_RAID_BOSSES[sub === 'fete15' ? 'fete15' : 'shiny'] || {};
@@ -2079,7 +2114,7 @@
                 ? ('存档识别 · ' + ugSlotZh)
                 : (detU ? (ugSlotZh + ' 未读取到主题，回退' + (o.ugTheme === ug[0] ? '默认' : '上次手动') + '主题') : '未读到存档 under，回退默认主题');
             var ugNotes = [
-                '队伍：' + ugSlotZh + ' → 主题坑道 ' + ug[1] + '（' + recTypeNamesByKeys(ug[2]) + '）· ' + ugFromTxt,
+                '队伍：' + ugSlotZh + ' → 主题 ' + ug[1] + '（' + recTypeNamesByKeys(ug[2]) + '）· ' + ugFromTxt,
                 '起始层：F' + ugStart + '（' + (ugStartRes.requested == null ? '最高已解锁起点' : '已选起点') +
                     (ugStartRes.adjusted ? '；所选 F' + ugStartRes.requested + ' 未解锁，已改为 F' + ugStart : '') +
                     ' · 可选 F1 / F25 / F50 / F75 / F100 / F150）',
@@ -5475,13 +5510,29 @@
         return { arr: mainArr(), key: 'team', label: '常规队伍', size: 6 };
     }
     var recApplyState = { busy: false };
+    var recApplyMsgSig = '';   // 上阵提示对应的模式/参数签名：切换队伍或玩法后旧提示自动隐藏，避免把别队的上阵结果当成当前队伍
+    function recApplyCtxSig() {
+        try {
+            return [state.recMode, state.recTier || '', state.recStrategy || '', JSON.stringify(recSanitizeOpts(state.rec || {}))].join('|');
+        } catch (e) { return ''; }
+    }
     function recApplyShow(okFlag, text, forUi) {
         var tui = forUi || ui;
         if (tui && tui.recApplyMsg) {
             tui.recApplyMsg.style.display = '';
             tui.recApplyMsg.textContent = text;
             if (okFlag) tui.recApplyMsg.classList.add('ok'); else tui.recApplyMsg.classList.remove('ok');
+            recApplyMsgSig = recApplyCtxSig();
         }
+    }
+    function recApplyMsgClearIfStale(tui) {
+        if (!recApplyMsgSig) return;
+        if (recApplyMsgSig === recApplyCtxSig()) return;
+        if (tui && tui.recApplyMsg) {
+            tui.recApplyMsg.style.display = 'none';
+            tui.recApplyMsg.textContent = '';
+        }
+        recApplyMsgSig = '';
     }
     function recUiWait(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
     function recUiQs(sel, root) {
@@ -6160,6 +6211,7 @@
         // 注意：内嵌面板不含 #recMode（模式改为 EventTeam 钩子/标题识别后写入 state），
         // 这里只能用 !ui 判空；曾因要求 ui.recMode 导致内嵌面板整块不渲染、预测显示「—」
         if (!ui) return;
+        recApplyMsgClearIfStale(ui);
         recBindSubs();
         recBindModeTabs();
         recBindTeamActions();
@@ -12554,16 +12606,17 @@
             var attempts = store && store.state === 'fail' ? (store.attempts || 1) + 1 : 1;
             store = recUgSimStore[key] = {
                 state: 'run', results: [], key: key, attempts: attempts, startedAt: now, failAt: 0,
-                exact: false, planned: REC_UG_SIM_RUNS, phase: 'sim', seedKind: 'stat'
+                exact: false, planned: REC_UG_SIM_RUNS, phase: 'sim', seedKind: 'stat', seedN: null
             };
             var theme = recUgSimTheme(themeKey);
             var fail = function () {
                 if (store.state === 'run') { store.state = 'fail'; store.failAt = Date.now(); recUgSimFinish(key); }
             };
-            var runSeeds = function (seeds, exactFlag, kind) {
+            var runSeeds = function (seeds, exactFlag, kind, seedN) {
                 store.exact = !!exactFlag;
                 store.planned = seeds.length;
                 store.seedKind = kind || '';
+                store.seedN = (seedN != null && isFinite(+seedN)) ? Math.floor(+seedN) : null;
                 store.phase = 'sim';
                 var next = function (idx) {
                     if (store.state !== 'run') return;
@@ -12587,11 +12640,11 @@
                 for (var i = 0; i < REC_UG_SIM_RUNS; i++) seeds.push('pcugpred-' + i);
                 runSeeds(seeds, false, 'stat');
             };
-            var exactSeed = function (seed, kind) { runSeeds([seed], true, kind || 'exact'); };
+            var exactSeed = function (seed, kind, seedN) { runSeeds([seed], true, kind || 'exact', seedN); };
             var C = recUgCloudMod();
             if (!C) {
                 // 离线 / 单人：本次远征种子就是 under.n 整数 → 1 局即得本次真实结果
-                exactSeed(underN, 'local');
+                exactSeed(underN, 'local', underN);
                 return store;
             }
             var uids = [], uidsOk = true;
@@ -12624,11 +12677,11 @@
                 settled = true;
                 if (timer != null) { try { clearTimeout(timer); } catch (e1) { /* ignore */ } }
                 store.phase = 'sim';
-                if (res && res.local === true) { exactSeed(underN, 'local'); return; }
+                if (res && res.local === true) { exactSeed(underN, 'local', underN); return; }
                 if (res && typeof res === 'object'
                     && typeof res.n === 'number' && isFinite(res.n) && res.n >= 0 && Math.floor(res.n) === res.n
                     && typeof res.s === 'string' && res.s.length > 0) {
-                    exactSeed(String(res.n) + '.' + res.s.slice(0, 32), 'cloud');
+                    exactSeed(String(res.n) + '.' + res.s.slice(0, 32), 'cloud', res.n);
                     return;
                 }
                 statSeeds();
@@ -12715,6 +12768,7 @@
         if (hpVals.length) { hpVals.forEach(function (x) { hpAvg += x; }); hpAvg /= hpVals.length; }
         return {
             runs: rs.length, exact: !!store.exact, seedKind: store.seedKind || '',
+            seedN: (store.seedN != null && isFinite(+store.seedN)) ? Math.floor(+store.seedN) : null,
             meanFloor: sumF / floors.length, meanMs: sumT / endMs.length,
             q10: Math.floor(recLayerQuantile(sorted, 0.10)),
             q15: Math.floor(recLayerQuantile(sorted, 0.15)), q20: Math.floor(recLayerQuantile(sorted, 0.20)),
@@ -12727,7 +12781,7 @@
 
     // 地下通道自动排除：今日已出战（under.used）与远征中（under.slots[].team / mons）
     function recUgExcluded(save) {
-        var used = {}, trip = {}, usedCount = 0, tripCount = 0;
+        var used = {}, trip = {}, usedCount = 0, tripCount = 0, trips = [];
         var under = (save && save.under && typeof save.under === 'object' && !Array.isArray(save.under)) ? save.under : null;
         if (under) {
             if (under.used && typeof under.used === 'object') {
@@ -12737,13 +12791,19 @@
                 under.slots.forEach(function (sl) {
                     if (!sl || typeof sl !== 'object') return;
                     var seen = {};
-                    var arr = Array.isArray(sl.team) ? sl.team : [];
+                    var arr = Array.isArray(sl.team) ? sl.team.slice() : [];
                     (Array.isArray(sl.mons) ? sl.mons : []).forEach(function (m) { if (m && m.uid != null) arr.push(m.uid); });
                     arr.forEach(function (u) {
                         if (u == null || u === '' || seen[String(u)]) return;
                         seen[String(u)] = 1;
-                        if (used[String(u)]) return;
                         trip[String(u)] = 1; tripCount++;
+                    });
+                    var fl = (sl.res && isFinite(+sl.res.floors)) ? Math.max(0, Math.floor(+sl.res.floors)) : 0;
+                    trips.push({
+                        bay: sl.bay == null ? 0 : Math.max(0, Math.floor(+sl.bay)),
+                        theme: sl.theme ? String(sl.theme) : '',
+                        floors: fl, from: sl.from != null && isFinite(+sl.from) ? +sl.from : 0,
+                        end: sl.end != null && isFinite(+sl.end) ? +sl.end : 0, uids: arr.slice()
                     });
                 });
             }
@@ -12751,7 +12811,7 @@
         var uidSet = {};
         Object.keys(used).forEach(function (u) { uidSet[u] = 1; });
         Object.keys(trip).forEach(function (u) { uidSet[u] = 1; });
-        return { used: used, trip: trip, uidSet: uidSet, usedCount: usedCount, tripCount: tripCount };
+        return { used: used, trip: trip, uidSet: uidSet, usedCount: usedCount, tripCount: tripCount, trips: trips };
     }
 
     function recFcSpeciesPool(typeIdxList, limit) {
@@ -13597,7 +13657,7 @@
                     source: 'game', pending: false, layerKind: 'underground',
                     runs: sumReal.runs, startFloor: start, targetFloor: maxFloor,
                     requestedStart: rStart.requested, startAdjusted: rStart.adjusted, unlockedStarts: rStart.unlocked,
-                    exact: isExact, seedKind: sumReal.seedKind,
+                    exact: isExact, seedKind: sumReal.seedKind, seedN: sumReal.seedN,
                     meanFloor: sumReal.meanFloor, q10: sumReal.q10, q15: sumReal.q15, q20: sumReal.q20, q90: sumReal.q90,
                     minFloor: sumReal.minFloor, maxFloor: sumReal.maxFloor,
                     meanMs: sumReal.meanMs, avgHpPct: sumReal.avgHpPct, avgTurns: sumReal.avgTurns,
@@ -13712,8 +13772,17 @@
             if (!layer) { try { layer = recLayerPredict(setup, picked, tier, save, 'underground', false); } catch (eL) { layer = null; } }
             fc.kind = 'floor'; fc.hidePred = true;
             fc.title = '神奥地下通道 · 队伍' + slotN + '（' + thInfo[1] + '）· 从 F' + start + ' 出发' + recTag;
+            var tripTxt = '';
+            if (ex.trips && ex.trips.length) {
+                tripTxt = ' · 远征中：' + ex.trips.map(function (tr) {
+                    var tn = recUgThemeInfo(tr.theme);
+                    return '第' + (tr.bay + 1) + '队' + (tn ? '（' + tn[1] + '）' : '') +
+                        (tr.floors ? ' 已达 F' + tr.floors : ' 已出发');
+                }).join(' / ');
+            }
             fc.noteHtml = '已排除 今日出战 <b>' + ex.usedCount + '</b> · 远征 <b>' + ex.tripCount + '</b> · 起点 <b>F' + start + '</b>' +
-                (rStart.adjusted ? ' · F' + rStart.requested + ' 未解锁，已改用 F' + start : '');
+                (rStart.adjusted ? ' · F' + rStart.requested + ' 未解锁，已改用 F' + start : '') +
+                (tripTxt ? hEsc(tripTxt) : '');
             fc.noteClass = 'rec-excl';
             if (!layer || layer.pending) {
                 fc.pending = true;
@@ -13728,13 +13797,15 @@
                 var ugRare = num(layer.rare, 0).toFixed(2);
                 if (layer.exact) {
                     var exactHit = num(layer.p, 0) >= 0.999;
+                    var seedTxt = (layer.seedN != null) ? ('当前出发种子 #' + layer.seedN) : '当前出发种子';
                     fc.metricsHtml = '起点 <b>F' + start + '</b>' + sep() +
                         '预计 <b>' + ugDur + '</b>' + sep() +
-                        '本次可达 <b>' + Math.round(num(layer.meanFloor, 0)) + ' 层</b>' + sep() +
+                        '现在出发可达 <b>' + Math.round(num(layer.meanFloor, 0)) + ' 层</b>' + sep() +
                         '目标 <b>F' + layer.targetFloor + '</b> <b style="color:' + (exactHit ? '#4fd598' : '#ef7d7d') + '">' + (exactHit ? '已达成' : '未达成') + '</b>' + sep() +
                         '碎片 <b>' + ugSh + '</b>' + sep() +
                         '糖果 <b>' + ugRare + '</b>' +
-                        '<div class="rec-formula">1 局 · ' + (layer.source === 'game' ? '游戏引擎' : '本地模拟') + ' · 按本次真实种子精确模拟（确定结果，非概率）</div>' +
+                        '<div class="rec-formula">1 局 · ' + (layer.source === 'game' ? '游戏引擎' : '本地模拟') + ' · ' + seedTxt +
+                        ' · 按当前真实种子精确模拟（本队现在出发的确定结果；出发后种子 +1 且已出战成员被排除，预测会按下一场重算）</div>' +
                         fallbackHtml(layer);
                 } else {
                     fc.metricsHtml = '起点 <b>F' + start + '</b>' + sep() +
