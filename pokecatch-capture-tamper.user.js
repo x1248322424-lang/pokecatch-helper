@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.5.11
+// @version      2.5.12
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -2095,7 +2095,8 @@
             var ugSlotNames = ['第一队', '第二队', '第三队', '第四队'];
             var ugSlotZh = ugSlotNames[ugSlot - 1];
             var ugTeam = detU && detU.teams && detU.teams[ugSlot - 1] ? detU.teams[ugSlot - 1] : null;
-            var ugOccupied = !!(ugTeam && ugTeam.occupied);
+            var ugSlotObj = recUgSlotOf(save, ugSlot - 1);
+            var ugOccupied = !!ugSlotObj || !!(ugTeam && ugTeam.occupied);
             var ugKey = (ugTeam && ugTeam.theme) ? ugTeam.theme : o.ugTheme;
             var ug = recUgThemeInfo(ugKey) || REC_UG_THEMES[0];
             var ugStartRes = recUgResolveStart(save, { opts: { ugStart: o.ugStart } });
@@ -2109,7 +2110,7 @@
             setup.maxLegends = recLegendCap(mode, tier);
             setup.maxMegas = tier === 'f2p' ? 0 : 1;
             setup.ugResolved = { slot: ugSlot, themeKey: ug[0], fromSave: !!(ugTeam && ugTeam.theme),
-                bays: ugBays, adjusted: ugSlot !== ugSlotReq, requested: ugSlotReq };
+                bays: ugBays, adjusted: ugSlot !== ugSlotReq, requested: ugSlotReq, occupied: ugOccupied };
             var ugFromTxt = (ugTeam && ugTeam.theme)
                 ? ('存档识别 · ' + ugSlotZh)
                 : (detU ? (ugSlotZh + ' 未读取到主题，回退' + (o.ugTheme === ug[0] ? '默认' : '上次手动') + '主题') : '未读到存档 under，回退默认主题');
@@ -2127,7 +2128,7 @@
                     '（第二、三、四队需在地下通道商店用晶洞碎片解锁）');
             }
             if (ugOccupied) {
-                ugNotes.splice(1, 0, '⚠ ' + ugSlotZh + ' 当前正在远征 / 有奖励待领取：游戏里需先领取后才能编队和出发');
+                ugNotes.splice(1, 0, '⚠ ' + ugSlotZh + ' 当前正在远征 / 有奖励待领取：本队显示本次远征结果（不再重算）；游戏里需先领取奖励后，才能编队和出发下一场');
             }
             if (detU) {
                 var ugTeamsTxt = ugSlotNames.map(function (zn, zi) {
@@ -4834,7 +4835,7 @@
         }
         // ---- 地下通道：实测择优（基于游戏真实 Underground.simulate，异步；命中缓存则直接替换初选）
         var ugPickRefined = 0;
-        if (modeKey === 'underground' && picked.length) {
+        if (modeKey === 'underground' && picked.length && !(setup.ugResolved && setup.ugResolved.occupied)) {
             try {
                 var ugPickRes = recUgPickHandle(setup, rows, picked, tier, save);
                 if (ugPickRes && ugPickRes.picked && ugPickRes.picked.length) {
@@ -12780,6 +12781,51 @@
     }
 
     // 地下通道自动排除：今日已出战（under.used）与远征中（under.slots[].team / mons）
+    function recUgSlotOf(save, bay) {
+        try {
+            var under = save && save.under;
+            if (!under || !Array.isArray(under.slots)) return null;
+            for (var i = 0; i < under.slots.length; i++) {
+                var sl = under.slots[i];
+                if (sl && +(sl.bay == null ? -1 : sl.bay) === +bay) return sl;
+            }
+        } catch (e) { /* ignore */ }
+        return null;
+    }
+    // 已出发编队位的真实远征结果：slot.res 由游戏出发时按同一套种子/队伍引擎生成，之后不再重算。
+    function recUgSlotActual(slot) {
+        try {
+            if (!slot || !slot.res || typeof slot.res !== 'object') return null;
+            var res = slot.res;
+            var U = sealMod && sealMod.Underground;
+            var prog = null;
+            try { if (U && typeof U.progress === 'function') prog = U.progress(slot); } catch (eP) { prog = null; }
+            var fullFloor = Math.max(0, Math.floor(num(res.floors, 0)));
+            var recalled = slot.recalled != null;
+            var done = !!(prog && prog.done);
+            if (!prog) {
+                var nowT = 0;
+                try { if (sealMod && sealMod.Game && typeof sealMod.Game.time === 'function') nowT = num(sealMod.Game.time(), 0); } catch (eT) { nowT = 0; }
+                done = recalled || (!!slot.end && nowT >= num(slot.end, 0));
+            }
+            var progFloor = prog ? Math.max(0, Math.floor(num(prog.floor, 0))) : fullFloor;
+            var outFloor = recalled ? Math.min(fullFloor, progFloor) : fullFloor;
+            var resUse = {};
+            for (var k in res) if (Object.prototype.hasOwnProperty.call(res, k)) resUse[k] = res[k];
+            resUse.floors = outFloor;
+            if (outFloor < fullFloor && Array.isArray(res.loot)) resUse.loot = res.loot.slice(0, outFloor);
+            var sum = recUgSimSummary({ state: 'done', exact: true, results: [resUse], seedKind: 'slot', seedN: null });
+            if (!sum) return null;
+            var from = (slot.from != null && isFinite(+slot.from)) ? Math.max(1, Math.floor(+slot.from)) : 1;
+            return {
+                floor: outFloor, fullFloor: fullFloor, progressFloor: progFloor,
+                done: done, recalled: recalled, from: from,
+                ms: sum.meanMs, shards: sum.shards, rare: sum.rare,
+                theme: slot.theme ? String(slot.theme) : ''
+            };
+        } catch (e) { return null; }
+    }
+
     function recUgExcluded(save) {
         var used = {}, trip = {}, usedCount = 0, tripCount = 0, trips = [];
         var under = (save && save.under && typeof save.under === 'object' && !Array.isArray(save.under)) ? save.under : null;
@@ -13639,6 +13685,25 @@
             var maxFloor = recClampInt(setup.opts && setup.opts.ugMax, 50, 1000, 1000);
             if (maxFloor < start) maxFloor = Math.min(1000, start);
             var thKey = (setup.ugResolved && setup.ugResolved.themeKey) || (recUgThemeInfo(setup.opts && setup.opts.ugTheme) || REC_UG_THEMES[0])[0];
+            // 该编队位已出发：显示本次远征的真实结果（slot.res），绝不再按下一场种子/剩余队伍重算
+            var occSlotN = recClampInt(setup.ugResolved && setup.ugResolved.slot, 1, 4, 1);
+            var occSlot = recUgSlotOf(save, occSlotN - 1);
+            var occAct = occSlot ? recUgSlotActual(occSlot) : null;
+            if (occAct) {
+                var occMax = Math.max(occAct.from, maxFloor);
+                return {
+                    source: 'game', pending: false, layerKind: 'underground', occupied: true, actual: true,
+                    runs: 1, startFloor: occAct.from, targetFloor: occMax,
+                    requestedStart: rStart.requested, startAdjusted: rStart.adjusted, unlockedStarts: rStart.unlocked,
+                    exact: true, seedKind: 'slot', seedN: null,
+                    meanFloor: occAct.floor, q10: occAct.floor, q15: occAct.floor, q20: occAct.floor, q90: occAct.floor,
+                    minFloor: occAct.floor, maxFloor: occAct.floor,
+                    meanMs: occAct.ms, avgHpPct: 0, avgTurns: 0, shares: null,
+                    shards: occAct.shards, rare: occAct.rare, lostGuard: 0,
+                    p: occAct.floor >= occMax ? 1 : 0, rawWin: occAct.floor >= occMax ? 1 : 0,
+                    fallbackNote: ''
+                };
+            }
             var store = recUgRealSim(setup, picked, thKey, start, tier, save);
             if (store && store.state === 'run') {
                 return {
@@ -13750,15 +13815,50 @@
         var mk = modeKey || setup.modeKey;
         var picked = plan.picked || [];
         var st = setup.opts || {};
-        var ck = recFcCacheKey(mk, setup, plan, tier, save);
+        var ugOccN = 0, ugOccAct = null;
+        if (mk === 'underground') {
+            ugOccN = recClampInt(setup.ugResolved && setup.ugResolved.slot, 1, 4, 1);
+            var ugOccSlot = recUgSlotOf(save, ugOccN - 1);
+            if (ugOccSlot) ugOccAct = recUgSlotActual(ugOccSlot);
+        }
+        var ck = ugOccAct ? '' : recFcCacheKey(mk, setup, plan, tier, save);
         if (mk !== 'world_boss' && ck && recFcCache[ck]) return recFcCache[ck];
-        var win = winIn || recWinPredict(setup, plan, tier, save) || {};
+        var win = winIn || (ugOccAct ? {} : (recWinPredict(setup, plan, tier, save) || {}));
         var fc = { modeKey: mk, kind: 'win', win: win, hidePred: false, title: '', metricsHtml: '', noteHtml: '', noteClass: '', predLabel: '', predPct: '', predFill: 0 };
         function sep() { return '<span class="rm-sep">·</span>'; }
         var teamSize = (setup.mode && setup.mode.teamSize) || picked.length || 1;
         var recTag = ' · 推荐 ' + picked.length + '/' + teamSize + ' 只';
         function fallbackHtml(layer) {
             return (layer && layer.fallbackNote) ? '<div class="rec-formula">⚠ ' + hEsc(layer.fallbackNote) + '</div>' : '';
+        }
+
+        // 该编队位已出发：直接展示本次远征结果（slot.res），不再预测「下一场」造成 249→329 之类的跳变
+        if (mk === 'underground' && ugOccAct) {
+            var occEx = recUgExcluded(save);
+            var occSlotZh = ['第一队', '第二队', '第三队', '第四队'][ugOccN - 1] || ('队伍' + ugOccN);
+            var occTh = recUgThemeInfo(ugOccAct.theme) || recUgThemeInfo(setup.ugResolved && setup.ugResolved.themeKey) || REC_UG_THEMES[0];
+            var occMax = recClampInt(st.ugMax, 50, 1000, 1000);
+            if (occMax < ugOccAct.from) occMax = Math.min(1000, ugOccAct.from);
+            var occHit = ugOccAct.floor >= occMax;
+            var occState = ugOccAct.recalled ? '已召回' : (ugOccAct.done ? '已完成' : '远征中');
+            var occNxKey = null;
+            try { if (save && save.under && save.under.next) occNxKey = save.under.next[ugOccN - 1]; } catch (eNx) { occNxKey = null; }
+            var occNx = occNxKey ? recUgThemeInfo(occNxKey) : null;
+            fc.kind = 'floor'; fc.hidePred = true; fc.realSim = true; fc.fallback = false; fc.noCache = true;
+            fc.title = '神奥地下通道 · ' + occSlotZh + '（' + occTh[1] + '）· ' + occState + ' · 起点 F' + ugOccAct.from;
+            fc.noteHtml = '已排除 今日出战 <b>' + occEx.usedCount + '</b> · 远征 <b>' + occEx.tripCount + '</b> · 起点 <b>F' + ugOccAct.from + '</b>' +
+                (ugOccAct.done ? (ugOccAct.recalled ? ' · 已召回，奖励待领取' : ' · 已完成，奖励待领取') : ' · 本队正在远征');
+            fc.noteClass = 'rec-excl';
+            fc.metricsHtml = '本队已出发' + sep() + '状态 <b>' + occState + '</b>' + sep() +
+                '起点 <b>F' + ugOccAct.from + '</b>' + sep() +
+                '预计 <b>' + hEsc(recFcFmtDur(ugOccAct.ms)) + '</b>' + sep() +
+                (ugOccAct.recalled ? '召回层数' : '结算可达') + ' <b>' + ugOccAct.floor + ' 层</b>' + sep() +
+                '目标 <b>F' + occMax + '</b> <b style="color:' + (occHit ? '#4fd598' : '#ef7d7d') + '">' + (occHit ? '已达成' : '未达成') + '</b>' + sep() +
+                '碎片 <b>' + num(ugOccAct.shards, 0).toFixed(1) + '</b>' + sep() +
+                '糖果 <b>' + num(ugOccAct.rare, 0).toFixed(2) + '</b>' +
+                '<div class="rec-formula">本次远征结果在出发时已确定，与出发前预测为同一场，不再按下一场重算' +
+                (occNx ? ' · 领取后下一场主题：' + hEsc(occNx[1]) : '') + '</div>';
+            return fc;
         }
 
         if (mk === 'underground' && picked.length) {
