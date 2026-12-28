@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.5.13
+// @version      2.5.12
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -97,7 +97,7 @@
      *     makeMon(化石, ..., {shiny: fixedRoll("fossil", fossilN) < shinyRate(化石所属地区)})
      *     化石不吃星星果，地区图鉴完成同样 ×2；判定发生在结算瞬间，之后改概率只影响未结算的化石。
      *   本脚本直接把 SHINY_RATE 设为 1/N（N 可填 1 = 必出），同时作用于之后生成的野生遭遇与待结算的化石复活；
-     *   孵蛋走 PENSION.SHINY_RATE（1/512）等独立字段，由「孵蛋异色概率」单独开关处理（见下文）。
+     *   孵蛋走 PENSION.SHINY_RATE（1/512）等独立字段，不在此处修改。
      *
      * [章节跳转] 点击预测条目 / 「前往章节」：
      *   sealMod.Screens.map.open(region, chapter) 打开地图并选中该章节，再点章节行展开详情；
@@ -209,7 +209,7 @@
      *   本脚本开启「自动孵蛋」后轮询（约 1 秒）寄养屋蛋列表：对已就绪的蛋按原版顺序调用
      *   Game.openEgg → Game.hatchEgg，成功后调用 App.refresh() 刷新界面，记录名称/异色/新图鉴/重复；
      *   openEgg 等待或失败（未登录 / 服务器稍后 / 断网）按原因退避重试，不会漏掉蛋；
-     *   只在蛋就绪时动手，不修改孵化时间与产蛋速度；异色概率由下方「[孵蛋异色概率]」独立开关控制（默认关闭）。
+     *   只在蛋就绪时动手，不修改孵化时间、产蛋速度与异色概率（完全不碰 CONFIG.PENSION）。
      *
      * [孵蛋·漂浮泡泡形态]（FORMS.hatchForm + WEATHER.parkNode）：
      *   漂浮泡泡（351）的 3 个天气形态（35101 太阳 / 35102 雨水 / 35103 雪云）只在孵化瞬间决定：
@@ -223,22 +223,6 @@
      *   为开时才允许孵化（优先于其它蛋；关掉的形态对应的天气里暂缓留在孵化器，其它宝可梦的蛋照常）；
      *   openEgg 异步返回后再复查一次，跨整点导致天气变化会放弃本次 hatchEgg。
      *   不改游戏任何数值（不改天气、不改蛋 id、不碰 FORMS），只是挑时机调用原版 openEgg → hatchEgg。
-     *
-     * [孵蛋异色概率]（PENSION.SHINY_RATE + Game.openEgg，默认关闭 = 完全原版）：
-     *   蛋闪率 = eggRate(egg) = max(亲代异色 sp=2 ? PENSION.SHINY_PARENT_RATE(1/16) : sp=1 ? SHINY_PARENT_RATE_OLD(0.1) : 0,
-     *   PENSION.SHINY_RATE(1/512)) × (神秘果 bx ? SHINY_BERRY_MULT(2) : 1)；判定使用固定随机
-     *   fixedRoll("egg", egg.k, 0) < eggRate(egg)，其中 egg.k 是产蛋序号（pension.laid++），身份串为 trainer.since:id。
-     *   联网开蛋：Game.openEgg(uid) → Cloud.eggOpen({k,id,sp,bx,g})，服务器返回 {s, sig} 并写入蛋的 so（0/1），
-     *   hatchEgg 优先用 so 判定（带签名 es/esig 写入宝可梦）；离线 / 单人（无 Cloud.eggServer）才走本地判定。
-     *   本脚本「孵蛋异色概率」开关 + 档位 1/N（N=512 原版，可到 1 必出）：
-     *     · 离线 / 单人：直接把 CONFIG.PENSION.SHINY_RATE 设为 1/N，本地判定按 1/N（亲代/神秘果加成仍按原版叠加）；
-     *     · 联网：不改服务器端的判定率（本地 PENSION 保持原版，保证预测一致）；包装 Game.openEgg，开蛋前对尚未确认的蛋
-     *       （无 shiny / so、有整数 k、非 SHINY_LOCK）以 1/N 概率命中：命中则在 pension.laid 之后找第一个
-     *       fixedRoll("egg", k2, 0) < 原版蛋率 的序号 k2（平均 1/原版率 次，上限 400000 次），把 egg.k 改为 k2 并推进
-     *       pension.laid = k2 + 1，再让服务器按 k2 正常确认（同公式时返回 s=1 与合法签名，不伪造 sig）；
-     *       未命中（或原 k 已是闪序号）则原样不动，按原版 1/512。同一颗蛋只掷一次，openEgg 重试不重复抽。
-     *       若服务器不使用同一固定随机公式，则联网挑序号不会生效（以服务器返回的 so 为准），离线/单人仍按 1/N。
-     *   蛋序号 k 只影响蛋闪固定随机与记录字段 ek，不改变已产出的蛋种类 / 亲代 / 形态 / 倒计时。
      *
      * 线上站点启动时 Bt() 会冻结 CONFIG 等对象并调用 a.__seal()。
      * 本脚本在 document-start 钩住 Object.freeze：
@@ -275,8 +259,6 @@
     var WILD_MULT_OPTS = [1, 2, 3, 5, 10, 20, 50, 100];
     var UG_LOOT_OPTS = [1, 1.2, 1.5, 2, 2.5, 3, 5, 10];
     var SHINY_OPTS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048];
-    // 孵蛋异色概率 1/N 档位（原版 1/512；只提供提高概率的档位，512 即原版）
-    var EGG_SHINY_OPTS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
     // 罗托姆与 5 种形态（sp 与游戏 HABITATS 键一致；用于定点特殊遭遇名称显示）
     var ROTOM_FORMS = [
         { key: 'rotomOnBase', sp: '479', name: '罗托姆', short: '普通' },
@@ -420,9 +402,6 @@
         // 孵蛋：自动检查寄养屋孵化器，已到时间的蛋自动 openEgg → hatchEgg 并领取宝可梦
         // hatchCastSun/Rain/Snow/Normal = 漂浮泡泡 4 种形态各自的孵化开关（默认全开 = 不限制）
         hatchOn: true, hatchCastSun: true, hatchCastRain: true, hatchCastSnow: true, hatchCastNormal: true,
-        // 孵蛋异色（闪光）概率：CONFIG.PENSION.SHINY_RATE 改为 1 / eggShinyDen（原版 1/512）
-        // 离线/单人：本地判定直接按新概率；联网：按 1/N 概率把蛋序号 k 挑到闪序号，再由服务器按原版公式确认
-        eggShinyOn: false, eggShinyDen: 512,
         // 配队推荐（参考站 ranni0225/some-random-bugs 规则）：模式 / 档位（f2p 零资源 · luxury 成型实战）/ 策略（stable 稳定 · speed 速杀）/ 参考章节（-1 跟随存档）
         recMode: 'story_single', recTier: 'luxury', recStrategy: 'stable', recChapter: -1,
         // 允许提升级别 / 允许提升等级：测算与配队按满阶（5 阶）/ 等级上限折算（默认按实际面板）
@@ -6596,7 +6575,7 @@
     var CAP_KEYS = ['CAPTURE_BONUS', 'CAPTURE_MAX', 'LEGENDARY_CAPTURE_RATE'];
     var XP_KEYS = ['XP_WINS_PER_LEVEL', 'XP_SCALE', 'XP_ACTIVE_BONUS', 'BUDDY_XP_MULT', 'OFFLINE_XP_MULT'];
     var DROP_INPUT_KEYS = ['wildMult', 'geodePct', 'chapterPct', 'chapterShinyPct', 'ugLootMult', 'ugWallRolls', 'ugGuardRolls'];
-    var STATE_KEYS = ['bonus', 'max', 'legend'].concat(EXTRA_CAP_KEYS, ['wins', 'scale', 'activeBonus', 'buddyMult', 'offlineMult', 'tasteBoostGain'], DROP_INPUT_KEYS, ['shinyDen', 'eggShinyDen']);
+    var STATE_KEYS = ['bonus', 'max', 'legend'].concat(EXTRA_CAP_KEYS, ['wins', 'scale', 'activeBonus', 'buddyMult', 'offlineMult', 'tasteBoostGain'], DROP_INPUT_KEYS, ['shinyDen']);
     // 放在 STATE_KEYS 等初始化之后，loadState 才能读到已保存的设置
     var state = loadState();
     PRED_FOLD = state.predFold || PRED_FOLD;
@@ -6766,7 +6745,6 @@
                 if (typeof o.fixedOn === 'boolean') out.fixedOn = o.fixedOn;
                 STATE_KEYS.forEach(function (k) { out[k] = num(o[k], DEFAULTS[k]); });
                 out.shinyDen = out.shinyDen >= 1 ? Math.min(1e9, out.shinyDen) : DEFAULTS.shinyDen;
-                out.eggShinyDen = out.eggShinyDen >= 1 ? Math.min(1e9, out.eggShinyDen) : DEFAULTS.eggShinyDen;
                 out.ugBand = ugBandOf(o.ugBand == null ? DEFAULTS.ugBand : o.ugBand);
                 if (o.predFold && typeof o.predFold === 'object') {
                     ['main', 'boss', 'wild', 'spot', 'special'].forEach(function (k) {
@@ -6857,7 +6835,6 @@
                 if (!(num(out.tasteBoostGain, 0) > 0)) out.tasteBoostGain = DEFAULTS.tasteBoostGain;
                 // 孵蛋
                 if (typeof o.hatchOn === 'boolean') out.hatchOn = o.hatchOn;
-                if (typeof o.eggShinyOn === 'boolean') out.eggShinyOn = o.eggShinyOn;
                 // 配队推荐：模式 / 档位 / 策略 / 参考章节
                 if (typeof o.recMode === 'string' && REC_MODES && Object.prototype.hasOwnProperty.call(REC_MODES, o.recMode)) out.recMode = o.recMode;
                 if (o.recTier === 'f2p' || o.recTier === 'luxury') out.recTier = o.recTier;
@@ -7039,7 +7016,6 @@
                  (prop === 'draw' && isTastesModule(obj)) ||
                  (prop === 'feed' && isTastesModule(obj)) ||
                  (prop === 'open' && isEventTeamModule(obj)) || (prop === 'fixedRoll' && isGameModule(obj)) ||
-                 (prop === 'openEgg' && isGameModule(obj)) ||
                  (prop === 'coinOut' && isGameModule(obj)) || (prop === 'give' && isMegaModule(obj)) ||
                  (prop === 'found' && isMegaModule(obj)))) {
                 return obj;
@@ -7079,14 +7055,6 @@
         if (obj.ELITE && obj.ELITE.CHROMA && typeof obj.ELITE.CHROMA.CATCH === 'number') base.chromaCatch = obj.ELITE.CHROMA.CATCH;
         // 野生异色（闪光）基础概率
         if (typeof obj.SHINY_RATE === 'number') base.shinyRate = obj.SHINY_RATE;
-        // 孵蛋异色（闪光）基础概率与加成（PENSION）：SHINY_RATE 原版 1/512、亲代异色 1/16（旧 0.1）、神秘果 ×2
-        if (obj.PENSION && typeof obj.PENSION === 'object') {
-            var penCfg = obj.PENSION;
-            if (typeof penCfg.SHINY_RATE === 'number') base.eggShinyRate = penCfg.SHINY_RATE;
-            if (typeof penCfg.SHINY_PARENT_RATE === 'number') base.eggParentRate = penCfg.SHINY_PARENT_RATE;
-            if (typeof penCfg.SHINY_PARENT_RATE_OLD === 'number') base.eggParentRateOld = penCfg.SHINY_PARENT_RATE_OLD;
-            if (typeof penCfg.SHINY_BERRY_MULT === 'number') base.eggBerryMult = penCfg.SHINY_BERRY_MULT;
-        }
 
         // 掉落相关原始值
         if (obj.MEGA_STONES && typeof obj.MEGA_STONES.RATE === 'number') {
@@ -7193,7 +7161,6 @@
         } catch (e) { /* ignore */ }
         try { farmInstall(); } catch (e) { /* ignore */ }
         try { tasteInstall(); } catch (e) { /* ignore */ }
-        try { eggShinyInstall(); } catch (e) { /* ignore */ }
         try { slotInstall(); } catch (e) { /* ignore */ }
         try { pachiInstall(); } catch (e) { /* ignore */ }
         try { pushInstall(); } catch (e) { /* ignore */ }
@@ -8568,184 +8535,6 @@
     var hatchDupN = 0;               // 其中重复（自动换糖果 / 经验）数量
     var hatchLog = [];               // 最近孵出记录
 
-    // ---- 孵蛋异色（闪光）概率：联网按蛋序号挑闪 + 离线改 PENSION.SHINY_RATE ----
-    // 游戏机制（2026-12 线上包）：
-    //   蛋产出时分配递增序号 k（pension.laid++）；联网开蛋 Game.openEgg → Cloud.eggOpen({k,id,sp,bx,g})
-    //   由服务器按固定随机 fixedRoll("egg", k, 0) < eggRate(egg) 给出 s 与签名 sig，写回蛋的 so（0/1）；
-    //   Game.hatchEgg 优先用 so 判定，离线 / 单人时才用本地 cr(egg) = fixedRoll("egg", k, 0) < eggRate(egg)，
-    //   其中 eggRate = max(亲代异色 1/16 或 0.1, PENSION.SHINY_RATE 1/512) × (神秘果 bx ? 2 : 1)。
-    // 因此：
-    //   · 离线 / 单人（无 Cloud.eggServer）：直接把 CONFIG.PENSION.SHINY_RATE 设为 1/N，本地判定按 1/N 生效；
-    //   · 联网（Cloud.eggServer 为真）：服务器按原版概率判定，改 PENSION.SHINY_RATE 无效；
-    //     本脚本包装 Game.openEgg：开启开关且 1/N 高于原版时，每颗尚未确认的蛋以 1/N 概率命中，
-    //     命中后从 pension.laid 之后找一个 fixedRoll("egg", k2, 0) < 原版蛋率的序号 k2（平均 1/蛋率 次，
-    //     上限 400000 次），改 egg.k = k2 并推进 pension.laid = k2 + 1，再由服务器按 k2 正常确认
-    //     （同公式下服务器返回 s=1 与合法 sig，不伪造签名）。未命中的蛋保持原样（按原版 1/512）。
-    var EGG_SHINY_ORIG = 1 / 512;
-    var EGG_SHINY_FIND_MAX = 400000;
-    var eggShinyMemo = {};           // uid → { k, hit }：同一颗蛋只掷一次（避免 openEgg 重试重复抽）
-    var eggShinyPatch = null;
-
-    function eggShinyDenVal() {
-        return Math.max(1, Math.min(1e9, Math.floor(num(state.eggShinyDen, DEFAULTS.eggShinyDen))));
-    }
-    function eggShinyBaseOrig() {
-        if (base && typeof base.eggShinyRate === 'number' && base.eggShinyRate > 0) return base.eggShinyRate;
-        return EGG_SHINY_ORIG;
-    }
-    function eggShinyPension() {
-        var P = hatchPensionCfg();
-        if (P) return P;
-        try { if (cfg && cfg.PENSION) return cfg.PENSION; } catch (e) { /* ignore */ }
-        return null;
-    }
-    // 与游戏 Ci(egg) 同公式的原版蛋闪率（用未修改的 PENSION 原值）
-    function eggShinyOrigRate(egg) {
-        var P = eggShinyPension() || {};
-        var baseRate = eggShinyBaseOrig();
-        var pr2 = (base && +base.eggParentRate > 0) ? +base.eggParentRate : (+P.SHINY_PARENT_RATE > 0 ? +P.SHINY_PARENT_RATE : 1 / 16);
-        var pr1 = (base && +base.eggParentRateOld > 0) ? +base.eggParentRateOld : (+P.SHINY_PARENT_RATE_OLD > 0 ? +P.SHINY_PARENT_RATE_OLD : 0.1);
-        var bm = (base && +base.eggBerryMult > 0) ? +base.eggBerryMult : (+P.SHINY_BERRY_MULT > 0 ? +P.SHINY_BERRY_MULT : 2);
-        var sp = egg && egg.sp != null ? +egg.sp : 0;
-        var pr = sp ? (sp === 2 ? pr2 : pr1) : 0;
-        var r = pr ? Math.max(pr, baseRate) : baseRate;
-        if (egg && egg.bx) r *= bm;
-        return r;
-    }
-    // 与游戏 zi("egg", k, 0) 同一固定随机（优先 Game.fixedRoll）
-    function eggShinyRoll(k) {
-        var g = hatchGame();
-        if (g && typeof g.fixedRoll === 'function') {
-            try {
-                var r = +g.fixedRoll('egg', k, 0);
-                if (r >= 0 && r < 1) return r;
-            } catch (e) { /* ignore */ }
-        }
-        var save = null;
-        try { save = (g && g.S) || null; } catch (e2) { save = null; }
-        return hatchFixedRoll('egg', k, 0, save);
-    }
-    function eggShinyFindK(startK, thr, maxN) {
-        for (var i = 0; i < maxN; i++) {
-            var k = startK + i;
-            if (eggShinyRoll(k) < thr) return k;
-        }
-        return -1;
-    }
-    function eggShinyDenIsBoost() {
-        var den = eggShinyDenVal();
-        return (1 / den) > eggShinyBaseOrig() + 1e-12;
-    }
-    // 把 CONFIG.PENSION.SHINY_RATE 同步到当前模式：离线 = 1/N；联网 = 保持原版（预测与服务器一致）
-    function eggShinySyncRate() {
-        if (!cfg || !base || typeof base.eggShinyRate !== 'number') return;
-        var P = cfg.PENSION;
-        if (!P) return;
-        var online = false;
-        try { online = !!recUgCloudMod(); } catch (e) { online = false; }
-        if (state.eggShinyOn && !online && eggShinyDenIsBoost()) {
-            P.SHINY_RATE = clamp01(1 / eggShinyDenVal());
-        } else {
-            P.SHINY_RATE = base.eggShinyRate;
-        }
-    }
-    // 开蛋前调整蛋序号：仅联网、开关开启且目标概率高于原版时执行
-    function eggShinyTune(g, uid) {
-        if (!state.eggShinyOn || !eggShinyDenIsBoost()) return;
-        var online = false;
-        try { online = !!recUgCloudMod(); } catch (e) { online = false; }
-        try { eggShinySyncRate(); } catch (e0) { /* ignore */ }
-        if (!online) return; // 离线 / 单人：本地判定按 PENSION.SHINY_RATE 生效，无需改序号
-        var p = null;
-        try { p = (g && typeof g.pension === 'function') ? g.pension() : null; } catch (e1) { p = null; }
-        var eggs = p && Array.isArray(p.eggs) ? p.eggs : null;
-        if (!eggs) return;
-        var egg = null;
-        for (var i = 0; i < eggs.length; i++) {
-            if (eggs[i] && eggs[i].uid === uid) { egg = eggs[i]; break; }
-        }
-        if (!egg || !Number.isInteger(egg.k)) return;
-        if (Object.prototype.hasOwnProperty.call(egg, 'shiny') || Number.isInteger(egg.so)) return;
-        // 原版锁定不闪的蛋（玛纳霏 490，读 PENSION.SHINY_LOCK）
-        try {
-            var P = eggShinyPension() || {};
-            var lock = Array.isArray(P.SHINY_LOCK) ? P.SHINY_LOCK : [490];
-            var id = +egg.id || 0;
-            var baseId = id;
-            if (sealMod && sealMod.FORMS && typeof sealMod.FORMS.baseOf === 'function') {
-                var b0 = +sealMod.FORMS.baseOf(id);
-                if (b0 > 0) baseId = b0;
-            }
-            if (lock.indexOf(id) >= 0 || lock.indexOf(baseId) >= 0) return;
-        } catch (e2) { /* ignore */ }
-        var thr = eggShinyOrigRate(egg);
-        if (!(thr > 0)) return;
-        if (eggShinyRoll(egg.k) < thr) return; // 已经是闪序号，不动
-        var den = eggShinyDenVal();
-        var key = String(uid);
-        var memo = eggShinyMemo[key];
-        if (!memo || memo.k !== egg.k) {
-            memo = { k: egg.k, hit: Math.random() < (1 / den) };
-            eggShinyMemo[key] = memo;
-            // 防止长期运行缓存无限增长
-            var keys = Object.keys(eggShinyMemo);
-            if (keys.length > 200) {
-                for (var r0 = 0; r0 < keys.length - 100; r0++) delete eggShinyMemo[keys[r0]];
-            }
-        }
-        if (!memo.hit) return;
-        var laid = (p.laid != null && isFinite(+p.laid)) ? Math.floor(+p.laid) : 0;
-        var startK = Math.max(egg.k + 1, laid, 0);
-        var k2 = eggShinyFindK(startK, thr, EGG_SHINY_FIND_MAX);
-        if (k2 < 0) return;
-        egg.k = k2;
-        if (!(p.laid > k2)) p.laid = k2 + 1;
-        memo.k = k2;
-        try { if (g && typeof g.save === 'function') g.save(); } catch (e3) { /* ignore */ }
-    }
-    function eggShinyInstalled() {
-        var g = sealMod && sealMod.Game;
-        return !!(g && typeof g.openEgg === 'function' && g.openEgg.__pcEggShinyWrap && g.openEgg.__pcEggShinyWrap.mod === g);
-    }
-    // 包装 Game.openEgg：开蛋前按概率把蛋序号挑到闪序号（只影响本脚本开启的蛋闪概率功能）
-    function eggShinyInstall() {
-        var g = sealMod && sealMod.Game;
-        if (!g || typeof g.openEgg !== 'function') return false;
-        var cur = g.openEgg.__pcEggShinyWrap;
-        if (cur && cur.mod === g) { eggShinyPatch = cur; return true; }
-        var orig = g.openEgg;
-        var wrapped = function (uid) {
-            try { eggShinyTune(g, uid); } catch (e) { /* ignore */ }
-            return orig.apply(this, arguments);
-        };
-        var patch = { mod: g, orig: orig, wrapped: wrapped };
-        wrapped.__pcEggShinyWrap = patch;
-        try { g.openEgg = wrapped; } catch (e) { /* ignore */ }
-        if (g.openEgg !== wrapped) {
-            try {
-                origDefineProperty(g, 'openEgg', {
-                    value: wrapped, writable: true, configurable: true, enumerable: true
-                });
-            } catch (e) { /* ignore */ }
-        }
-        if (g.openEgg === wrapped) { eggShinyPatch = patch; return true; }
-        return false;
-    }
-    function eggShinyInfoText() {
-        var den = eggShinyDenVal();
-        var origTxt = '原版 1/512（亲代异色 1/16、神秘果 ×2 仍按原版叠加）';
-        if (!state.eggShinyOn) return '未启用 · ' + origTxt;
-        if (!eggShinyDenIsBoost()) return '已启用 · 当前 1/' + den + ' 不高于原版基础率，不改变原版概率';
-        var online = false;
-        try { online = !!recUgCloudMod(); } catch (e) { online = false; }
-        var inst = eggShinyInstalled() ? '已接管 Game.openEgg' : '未接管 Game.openEgg（请刷新重试）';
-        if (online) {
-            return '已启用 · 约 1/' + den + '（联网：开蛋时按 1/' + den + ' 概率把蛋序号挑到闪序号，再由服务器按同公式确认；未命中按原版 1/512）' +
-                ' · ' + inst;
-        }
-        return '已启用 · 1/' + den + '（当前离线/单人：本地判定直接按 1/' + den + '；联网时改为按序号挑闪并由服务器确认）';
-    }
-
     function hatchGame() {
         return (sealMod && sealMod.Game) ? sealMod.Game : null;
     }
@@ -9770,9 +9559,6 @@
         if (ui.hatchOn) ui.hatchOn.checked = !!state.hatchOn;
         if (ui.swrowHatch) ui.swrowHatch.classList.toggle('dis', !state.hatchOn);
         if (ui.hatchRun) ui.hatchRun.disabled = !state.hatchOn;
-        if (ui.eggShinyOn) ui.eggShinyOn.checked = !!state.eggShinyOn;
-        if (ui.swrowEggShiny) ui.swrowEggShiny.classList.toggle('dis', !state.eggShinyOn);
-        if (ui.eggShinyInfo) ui.eggShinyInfo.textContent = eggShinyInfoText();
         CASTFORM_FLAGS.forEach(function (cf) {
             if (ui[cf.key]) ui[cf.key].checked = hatchCastFlagOn(cf);
             if (ui[cf.key + 'Row']) ui[cf.key + 'Row'].classList.toggle('dis', !state.hatchOn);
@@ -10641,7 +10427,6 @@
         farmInstall();
         tasteInstall();
         hatchInstall();
-        try { eggShinyInstall(); } catch (e) { /* ignore */ }
         try { slotInstall(); } catch (e) { /* ignore */ }
         try { pachiInstall(); } catch (e) { /* ignore */ }
         try { pushInstall(); } catch (e) { /* ignore */ }
@@ -10791,9 +10576,6 @@
                 cfg.SHINY_RATE = base.shinyRate;
             }
         }
-
-        // ---------- 孵蛋异色（闪光）概率：PENSION.SHINY_RATE（离线 1/N；联网保持原版由 d 序号挑选实现） ----------
-        try { eggShinySyncRate(); } catch (eEgg) { /* ignore */ }
 
         // ---------- 野生遭遇（HABITATS） ----------
         applyEncounters();
@@ -15256,18 +15038,6 @@
             '      </div>',
             '      <div class="sec-h"><span class="sec-title">' + secIco('items/mystery-egg.png') + '蛋闪预测</span></div>',
             '      <div class="ht-card" id="hatchPred"></div>',
-            '      <div class="sec-h"><span class="sec-title">' + secIco('ui/shiny-charm.png') + '孵蛋异色概率</span></div>',
-            '      <div class="swrow" id="swrowEggShiny">',
-            '        <span class="lab">启用孵蛋异色概率修改</span>',
-            '        <label class="sw" title="孵蛋异色概率开关"><input type="checkbox" id="eggShinyOn"><span class="sl"></span></label>',
-            '      </div>',
-            '      <div class="card">',
-            '        <div class="row">',
-            '          <span class="k">蛋闪概率<small>1/N · 原版 1/512；亲代异色 1/16、神秘果 ×2 仍按原版叠加</small></span>',
-            '          <select id="eggShinyDen">' + optHtml(EGG_SHINY_OPTS, function (v) { return '1/' + v + (v === 1 ? '（必出）' : v === 512 ? '（原版）' : ''); }) + '</select>',
-            '        </div>',
-            '      </div>',
-            '      <div class="enc-spinfo" id="eggShinyInfo"></div>',
             '      <div class="sec-h"><span class="sec-title">' + secIco('ui/sparkle.svg') + '漂浮泡泡形态开关</span></div>',
             '      <div class="ht-cast-grid">',
         ].concat(CASTFORM_FLAGS.map(function (cf) {
@@ -15389,9 +15159,6 @@
             hatchOn: root.getElementById('hatchOn'),
             hatchRun: root.getElementById('hatchRun'),
             hatchPred: root.getElementById('hatchPred'),
-            swrowEggShiny: root.getElementById('swrowEggShiny'),
-            eggShinyOn: root.getElementById('eggShinyOn'),
-            eggShinyInfo: root.getElementById('eggShinyInfo'),
             hatchStat: root.getElementById('hatchStat'),
             hatchCastSun: root.getElementById('hatchCastSun'),
             hatchCastRain: root.getElementById('hatchCastRain'),
@@ -16096,13 +15863,6 @@
             if (!state.hatchOn) { renderHatch(); return; }
             hatchKick();
         });
-        // 孵蛋异色概率开关
-        if (ui.eggShinyOn) ui.eggShinyOn.addEventListener('change', function () {
-            state.eggShinyOn = !!ui.eggShinyOn.checked;
-            saveState();
-            apply();
-            renderHatch();
-        });
         // 漂浮泡泡 4 形态开关：各自独立控制某形态是否允许孵化
         CASTFORM_FLAGS.forEach(function (cf) {
             var box = ui[cf.key];
@@ -16167,7 +15927,6 @@
         });
         bindInput('raidPity', 'int2');
         bindInput('shinyDen', 'den');
-        bindInput('eggShinyDen', 'den');
 
         // 地下通道各物品权重（绝对值，按当前所选深度段独立编辑）
         UG_ITEMS.forEach(function (it) {
@@ -17009,7 +16768,6 @@
         if (ui.tasteHate) ui.tasteHate.value = state.tasteHate === '' || TASTE_STATS.indexOf(state.tasteHate) >= 0 ? state.tasteHate : '';
         if (ui.tasteBoostOn) ui.tasteBoostOn.checked = !!state.tasteBoostOn;
         if (ui.hatchOn) ui.hatchOn.checked = !!state.hatchOn;
-        if (ui.eggShinyOn) ui.eggShinyOn.checked = !!state.eggShinyOn;
         CASTFORM_FLAGS.forEach(function (cf) {
             if (ui[cf.key]) ui[cf.key].checked = hatchCastFlagOn(cf);
         });
@@ -17168,7 +16926,7 @@
         ui.swrowDrop.classList.toggle('dis', !state.dropOn);
         if (ui.swrowEnc) ui.swrowEnc.classList.toggle('dis', !state.encOn);
         if (ui.swrowShiny) ui.swrowShiny.classList.toggle('dis', !state.shinyOn);
-        var anyOn = state.capOn || state.xpOn || state.dropOn || state.encOn || state.shinyOn || state.farmOn || state.tasteOn || state.tasteBoostOn || state.hatchOn || state.eggShinyOn || state.slotOn || state.pachiFillOn || state.pushOn;
+        var anyOn = state.capOn || state.xpOn || state.dropOn || state.encOn || state.shinyOn || state.farmOn || state.tasteOn || state.tasteBoostOn || state.hatchOn || state.slotOn || state.pachiFillOn || state.pushOn;
         ui.dot.className = 'dot ' + (!cfg ? '' : anyOn ? 'on' : 'off');
 
         if (cfg) {
@@ -17183,7 +16941,6 @@
                 if (state.tasteOn) onNames.push('口味');
                 if (state.tasteBoostOn) onNames.push('方块增强');
                 if (state.hatchOn) onNames.push('孵蛋');
-                if (state.eggShinyOn) onNames.push('蛋闪概率');
                 if (state.slotOn) onNames.push('老虎机');
                 if (state.pachiFillOn) onNames.push('弹珠台进度');
                 if (state.pushOn) onNames.push('推币机概率');
