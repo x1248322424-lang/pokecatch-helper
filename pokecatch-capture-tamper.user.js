@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.5.15
+// @version      2.5.16
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -87,6 +87,9 @@
      *   在某一层生效时，若该层有物种键则其权重即该层数值 w（基础有值时为 base × w/base = w），
      *   否则沿用 base 权重；层里写 0 = 该条件下不出现；给本层原本没有的物种加键 = 仅该层追加。
      *   游戏内 Pa() 合并各层后按权重占比抽取；本脚本按 地点/层/物种 直接改写这些数值。
+     *   另：丑丑鱼 #349 等不写入 HABITATS，而由 CONFIG.DAILY_SPOTS（每日稀有，按天轮换地点）/
+     *   CONFIG.ZONE_EXTRAS（区域额外）按 share 额外注入野怪池；脚本在「遭遇概率修改 → 稀有」页签
+     *   直接改写对应条目的 share（整组占比 0–99.99%，多物种池按池内权重分摊），开关关闭自动还原。
      *
      * [野生 / 化石异色（闪光）概率] CONFIG.SHINY_RATE（原始 1/2048）：
      *   生成野生宝可梦时判定：fixedRoll("wild", 种子) < min(1, shinyRate(地区) × buffMult("shiny"))
@@ -369,6 +372,7 @@
         ugBand: 5, // 当前编辑的深度段索引（0~6），默认 150–199 层
         // 各层物品权重覆盖存于 state.ugRaw[band][id] = 游戏原版权重绝对值（缺省 = 用游戏原版）
         // 野生遭遇（HABITATS）：encOv[地点键][层键][物种id] = 权重（只存覆盖值）
+        // 特殊出现池（DAILY_SPOTS / ZONE_EXTRAS，不在 HABITATS 中）：encSpOv[条目键] = 整组占比 share（只存覆盖值）
         encOn: false, encLoc: '', encLayer: 'base',
         // 野生异色（闪光）概率：CONFIG.SHINY_RATE 改为 1 / shinyDen（原版 1/2048）
         shinyOn: false, shinyDen: 2048,
@@ -633,7 +637,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.5.15';
+    var SCRIPT_VERSION = '2.5.16';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -6732,6 +6736,7 @@
         out.ugRaw = makeUgRaw();
         out.bossGem = {};
         out.encOv = {};
+        out.encSpOv = {};
         out.encOn = false;
         out.encLoc = '';
         out.encLayer = 'base';
@@ -6899,6 +6904,12 @@
                                 out.encOv[loc][lk] = dst;
                             }
                         });
+                    });
+                }
+                if (o.encSpOv && typeof o.encSpOv === 'object') {
+                    Object.keys(o.encSpOv).forEach(function (k) {
+                        var v = o.encSpOv[k];
+                        if (typeof v === 'number' && isFinite(v) && v >= 0 && v < 1) out.encSpOv[k] = v;
                     });
                 }
             }
@@ -7179,8 +7190,98 @@
         return typeof v === 'number' && isFinite(v) && v >= 0;
     }
 
+    // ---- 特殊出现池：每日稀有 / 甜甜蜜树 / 区域额外（CONFIG.DAILY_SPOTS / ZONE_EXTRAS）----
+    // 丑丑鱼等不写入普通分布表 HABITATS，而由游戏合成野怪池时按「整组占比」额外注入：
+    //   extra = 基础总权重 × share / (1 - share)，整组最终占＜总池＞的 share。
+    // 每日稀有按天在列表地点里轮换 1 处（Adventure.spotToday 可读当天位置），甜甜蜜树每天轮换 1 处。
+    // 这里直接改 entry.share：0 = 不出现，上限 0.99；多物种池仍按池内权重分摊。
+    var encSpecialOrig = {};
+
+    function encSpecialKey(e, i) {
+        if (e.honey) return 'd' + i + ':honey';
+        if (e.id != null) return 'd' + i + ':' + e.id;
+        if (e.pool && typeof e.pool === 'object') {
+            return 'd' + i + ':' + Object.keys(e.pool).map(Number).sort(function (a, b) { return a - b; }).join('-');
+        }
+        return '';
+    }
+
+    function encSpecialEntries() {
+        var config = cfg || (sealMod && sealMod.CONFIG) || null;
+        if (!config) return [];
+        var out = [];
+        function add(kind, key, entry, zones, label) {
+            if (!entry || typeof entry !== 'object' || !key) return;
+            var pool = (entry.pool && typeof entry.pool === 'object' && !Array.isArray(entry.pool)) ? entry.pool : null;
+            var ids = pool
+                ? Object.keys(pool).map(Number).filter(function (n) { return n > 0 && isFinite(n); })
+                : [Number(entry.id)];
+            ids = ids.filter(function (n) { return n > 0 && isFinite(n); });
+            if (!ids.length) return;
+            ids.sort(function (a, b) { return a - b; });
+            var sh = Number(entry.share);
+            if (!isFinite(sh) || sh < 0 || sh >= 1) sh = 0;
+            if (!Object.prototype.hasOwnProperty.call(encSpecialOrig, key)) encSpecialOrig[key] = sh;
+            out.push({
+                kind: kind, key: key, entry: entry, zones: zones.slice(),
+                ids: ids, pool: pool, share: sh, orig: encSpecialOrig[key], label: label
+            });
+        }
+        if (Array.isArray(config.DAILY_SPOTS)) {
+            config.DAILY_SPOTS.forEach(function (e, i) {
+                if (!e || typeof e !== 'object') return;
+                add(e.honey ? 'honey' : 'daily', encSpecialKey(e, i), e,
+                    Array.isArray(e.zones) ? e.zones : [], e.honey ? '甜甜蜜树' : '每日稀有');
+            });
+        }
+        if (config.ZONE_EXTRAS && typeof config.ZONE_EXTRAS === 'object') {
+            Object.keys(config.ZONE_EXTRAS).forEach(function (z) {
+                add('extra', 'z:' + z, config.ZONE_EXTRAS[z], [z], '区域额外');
+            });
+        }
+        return out;
+    }
+
+    // 把 state.encSpOv 的 share 覆盖套到 CONFIG.DAILY_SPOTS / ZONE_EXTRAS；关闭开关 / 无覆盖时恢复原版
+    function applyEncSpecial() {
+        var list = encSpecialEntries();
+        if (!list.length) return;
+        var on = !!state.encOn;
+        var ovAll = (state.encSpOv && typeof state.encSpOv === 'object') ? state.encSpOv : {};
+        list.forEach(function (it) {
+            var sh = it.orig;
+            if (on && Object.prototype.hasOwnProperty.call(ovAll, it.key)) {
+                var ov = ovAll[it.key];
+                if (typeof ov === 'number' && isFinite(ov) && ov >= 0 && ov < 1) sh = ov;
+            }
+            try { it.entry.share = sh; } catch (e) { /* ignore */ }
+        });
+    }
+
+    function encSetSpecial(key, pct) {
+        var list = encSpecialEntries();
+        var item = null;
+        list.forEach(function (it) { if (it.key === key) item = it; });
+        if (!item) return;
+        if (!isFinite(pct) || pct < 0 || pct >= 100) return;
+        var sh = Math.round(pct * 100) / 10000;
+        if (!(sh >= 0) || sh >= 1) return;
+        if (!state.encSpOv || typeof state.encSpOv !== 'object') state.encSpOv = {};
+        if (Math.abs(sh - item.orig) < 1e-9) delete state.encSpOv[key];
+        else state.encSpOv[key] = sh;
+        saveState();
+        apply();
+    }
+
+    function encPctNum(sh) {
+        var n = Number(sh) * 100;
+        if (!isFinite(n)) return '0';
+        return String(Math.round(n * 10000) / 10000);
+    }
+
     // 把 state.encOv（只存覆盖值）套到 HABITATS 各层；关闭开关 / 取消覆盖时恢复原值并清掉追加键
     function applyEncounters() {
+        applyEncSpecial();
         if (!habMod || !habOrig) return;
         var on = !!state.encOn;
         var ovAll = (state.encOv && typeof state.encOv === 'object') ? state.encOv : {};
@@ -14832,6 +14933,7 @@
             '        <button type="button" class="tab3" data-s3="rate">' + secIco('ui/shiny-charm.png') + '异色</button>',
             '        <button type="button" class="tab3" data-s3="species">' + secIco('pokemon/25.png') + '按宝可梦</button>',
             '        <button type="button" class="tab3" data-s3="loc">' + secIco('ui/tallgrass-icon.png') + '按地点</button>',
+            '        <button type="button" class="tab3" data-s3="rare" title="每日稀有 / 甜甜蜜树 / 区域额外">' + secIco('ui/underground/geode-rare.png') + '稀有</button>',
             '      </div>',
             '      <div class="s3-pane active" data-s3-pane="enc" data-s3="cur">',
             '        <div class="sec-h"><span class="sec-title">' + secIco('ui/town-map.png') + '当前地点宝可梦概率</span><span class="enc-cur-meta" id="encCurMeta">读取中</span><button type="button" class="mini ghost" id="encCurRefresh" title="重新读取当前地点">↻ 刷新</button></div>',
@@ -14875,6 +14977,12 @@
             '          <div class="ug-list enc-list" id="encList"></div>',
             '          <div class="btns"><button type="button" id="encOrig">全部还原</button></div>',
             '        </div>',
+            '      </div>',
+            '      <div class="s3-pane" data-s3-pane="enc" data-s3="rare">',
+            '        <div class="sec-h"><span class="sec-title">' + secIco('ui/underground/geode-rare.png') + '稀有 / 特殊出现</span><small class="enc-cur-meta" id="encRareMeta"></small></div>',
+            '        <div class="enc-spinfo" id="encRareInfo">丑丑鱼等不写入普通分布表 HABITATS，而由游戏按「整组占比」额外加入：每日稀有按天在列表地点中轮换 1 处，甜甜蜜树每天轮换 1 处。下面填写整组在遭遇池中的占比（%）：0 = 不出现，最高 99.99；多物种池按池内权重分摊。</div>',
+            '        <div class="ug-list enc-list" id="encRareList"></div>',
+            '        <div class="btns"><button type="button" id="encRareOrig">全部还原</button></div>',
             '      </div>',
             '    </div>',
             // ---------------- 掉落页（三级：预测 / 掉率 / 章节 Boss / 地下通道）
@@ -15286,6 +15394,9 @@
             encClearLoc: root.getElementById('encClearLoc'),
             encList: root.getElementById('encList'),
             encOrig: root.getElementById('encOrig'),
+            encRareList: root.getElementById('encRareList'),
+            encRareMeta: root.getElementById('encRareMeta'),
+            encRareOrig: root.getElementById('encRareOrig'),
             status: root.getElementById('status'),
             diag: root.getElementById('diag'),
             swrowCap: root.getElementById('swrowCap'),
@@ -15720,6 +15831,13 @@
         ui.encSpList.addEventListener('change', function (e) {
             var t = e && e.target;
             if (!t || !t.getAttribute) return;
+            var skey = t.getAttribute('data-key');
+            if (skey) {
+                var sn = parseFloat(String(t.value == null ? '' : t.value).trim());
+                if (!isFinite(sn) || sn < 0 || sn >= 100) { renderEnc(); return; }
+                encSetSpecial(skey, sn);
+                return;
+            }
             var sp = t.getAttribute('data-sp');
             var loc = t.getAttribute('data-loc');
             var lk = t.getAttribute('data-lk');
@@ -15771,6 +15889,20 @@
         });
         ui.encOrig.addEventListener('click', function () {
             state.encOv = {};
+            saveState();
+            apply();
+        });
+        if (ui.encRareList) ui.encRareList.addEventListener('change', function (e) {
+            var t = e && e.target;
+            if (!t || !t.getAttribute) return;
+            var key = t.getAttribute('data-key');
+            if (!key) return;
+            var n = parseFloat(String(t.value == null ? '' : t.value).trim());
+            if (!isFinite(n) || n < 0 || n >= 100) { renderEnc(); return; }
+            encSetSpecial(key, n);
+        });
+        if (ui.encRareOrig) ui.encRareOrig.addEventListener('click', function () {
+            state.encSpOv = {};
             saveState();
             apply();
         });
@@ -16536,6 +16668,7 @@
         ui.encSpPick.value = String(sel);
 
         var locs = encSpeciesResults(sel);
+        var spSpecials = encSpecialEntries().filter(function (it) { return it.ids.indexOf(Number(sel)) >= 0; });
         var layerCnt = 0, modCnt = 0;
         locs.forEach(function (g) {
             layerCnt += g.layers.length;
@@ -16545,30 +16678,35 @@
         });
         var nm = encPokeName(sel) || ('#' + sel);
         var info = '<b>' + hEsc(nm) + ' #' + sel + '</b> · ';
-        if (!locs.length) {
-            info += '未收录于分布表';
+        if (!locs.length && !spSpecials.length) {
+            info += '未收录于分布表（HABITATS 中没有出现）';
         } else {
-            info += '出现于 <b>' + locs.length + '</b> 个地点 / <b>' + layerCnt + '</b> 层' +
-                (modCnt ? ' · 已改 <b>' + modCnt + '</b> 层' : '');
+            if (locs.length) {
+                info += '出现于 <b>' + locs.length + '</b> 个地点 / <b>' + layerCnt + '</b> 层' +
+                    (modCnt ? ' · 已改 <b>' + modCnt + '</b> 层' : '');
+            } else {
+                info += '未收录于普通分布表（HABITATS 中没有出现）';
+            }
+            if (spSpecials.length) info += ' · 稀有 / 特殊出现 <b>' + spSpecials.length + '</b> 组';
         }
         if (matches.length > MAX) {
             info += '<br>匹配 ' + matches.length + ' 个，仅列前 ' + MAX + ' 个';
         }
         if (ui.encSpInfo) ui.encSpInfo.innerHTML = info;
         if (!ui.encSpList) return;
-        if (!locs.length) {
-            ui.encSpList.innerHTML = '<div class="enc-empty">该宝可梦未收录于分布表</div>';
+        if (!locs.length && !spSpecials.length) {
+            ui.encSpList.innerHTML = '<div class="enc-empty">该宝可梦未收录于分布表（不在 HABITATS 表里）</div>';
             return;
         }
-        ui.encSpList.innerHTML = locs.map(function (g) {
+        var html = locs.map(function (g) {
             var locOvs = state.encOv && state.encOv[g.loc];
             var hasLocMod = !!(locOvs && Object.keys(locOvs).length);
-            var html = '<div class="enc-sphead' + (hasLocMod ? ' mod' : '') + '" data-loc="' + hEsc(g.loc) + '">' +
+            var h = '<div class="enc-sphead' + (hasLocMod ? ' mod' : '') + '" data-loc="' + hEsc(g.loc) + '">' +
                 '<span>' + hEsc(g.loc) + '</span><small>' + g.layers.length + ' 层</small></div>';
-            html += g.layers.map(function (h) {
-                var r = h.r, lk = h.lk;
-                var isMod = !!(h.ov && Object.prototype.hasOwnProperty.call(h.ov, r.id));
-                var share = h.total > 0 ? r.w / h.total * 100 : 0;
+            h += g.layers.map(function (hh) {
+                var r = hh.r, lk = hh.lk;
+                var isMod = !!(hh.ov && Object.prototype.hasOwnProperty.call(hh.ov, r.id));
+                var share = hh.total > 0 ? r.w / hh.total * 100 : 0;
                 var baseTxt = isFinite(r.baseOrig) ? String(r.baseOrig) : '—';
                 var hint;
                 if (lk === 'base') hint = '原版 ' + r.orig;
@@ -16585,8 +16723,86 @@
                     '<input type="number" class="encw' + (isMod ? ' mod' : '') + '"' + attrs +
                     ' step="any" min="0" value="' + r.w + '" title="' + hEsc(nm + ' #' + r.id + ' · ' + g.loc + ' · ' + layTxt + ' · ' + hint) + '"></div>';
             }).join('');
-            return html;
+            return h;
         }).join('');
+        if (spSpecials.length) {
+            html += '<div class="enc-sphead">稀有 / 特殊出现<small>不在 HABITATS 中 · 按整组占比</small></div>' +
+                encSpecialRowsHtml(spSpecials);
+        }
+        ui.encSpList.innerHTML = html;
+    }
+
+    // ---- 稀有 / 特殊出现（每日稀有 / 甜甜蜜树 / 区域额外）----
+
+    function encZoneZh(z) {
+        var s = String(z == null ? '' : z);
+        var bar = s.indexOf('|');
+        var nm = bar >= 0 ? s.slice(0, bar) : s;
+        return farmZh(nm) || nm;
+    }
+
+    function encSpecialToday(it) {
+        if (it.kind !== 'daily' && it.kind !== 'honey') return '';
+        try {
+            var adv = sealMod && sealMod.Adventure;
+            if (adv && typeof adv.spotToday === 'function') {
+                var tz = adv.spotToday(it.entry);
+                if (tz) return '今日：' + encZoneZh(tz);
+            }
+        } catch (e) { /* ignore */ }
+        return '';
+    }
+
+    function encSpecialRowsHtml(list) {
+        return list.map(function (it) {
+            var names = it.ids.map(function (id) { return encPokeName(id) || ('#' + id); }).join('、');
+            var idsTxt = it.ids.map(function (id) { return '#' + id; }).join(' ');
+            var zm = it.zones.map(encZoneZh).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+            var zTxt = zm.length > 6 ? zm.slice(0, 5).join('、') + ' 等 ' + zm.length + ' 处' : zm.join('、');
+            var today = encSpecialToday(it);
+            var savedOv = (state.encSpOv && typeof state.encSpOv === 'object' &&
+                Object.prototype.hasOwnProperty.call(state.encSpOv, it.key)) ? state.encSpOv[it.key] : null;
+            var isMod = savedOv != null;
+            var pctTxt = encPctNum(it.share) + '%';
+            var sub = '<small>' + hEsc(it.label) + (today ? ' · ' + hEsc(today) : '') + '</small>' +
+                '<small>' + hEsc(zTxt) + '</small>';
+            if (it.pool) {
+                var tw = 0;
+                Object.keys(it.pool).forEach(function (k) { tw += Number(it.pool[k]) || 0; });
+                var parts = it.ids.map(function (id) {
+                    var w = Number(it.pool[id] != null ? it.pool[id] : it.pool[String(id)]) || 0;
+                    var p = tw > 0 ? it.share * w / tw : 0;
+                    return (encPokeName(id) || ('#' + id)) + ' ' + encPctNum(p) + '%';
+                });
+                sub += '<small>整组 ' + hEsc(pctTxt) + ' · 池内分摊：' + hEsc(parts.join(' / ')) + '</small>';
+            }
+            if (!state.encOn && savedOv != null) {
+                sub += '<small>已存覆盖 ' + hEsc(encPctNum(savedOv)) + '%（开启「启用遭遇权重修改」后生效）</small>';
+            }
+            var tip = names + ' ' + idsTxt + ' · ' + it.label + ' · 整组占比 ' + pctTxt + '（原版 ' + encPctNum(it.orig) + '%）';
+            return '<div class="encrow' + (isMod ? ' mod' : '') + '" data-ekey="' + hEsc(it.key) + '">' +
+                '<img class="sp-ico" src="' + ASSET_BASE + 'pokemon/' + it.ids[0] + '.png" alt="">' +
+                '<span class="ugn"><span class="enc-nm">' + hEsc(names) + ' <em>' + hEsc(idsTxt) + '</em></span>' + sub + '</span>' +
+                '<span class="ugp">' + hEsc(pctTxt) + '</span>' +
+                '<input type="number" class="encw' + (isMod ? ' mod' : '') + '" data-key="' + hEsc(it.key) + '"' +
+                ' step="any" min="0" max="99.99" value="' + hEsc(encPctNum(it.share)) + '" title="' + hEsc(tip) + '">' +
+                '</div>';
+        }).join('');
+    }
+
+    function renderEncSpecial() {
+        if (!ui || !ui.encRareList) return;
+        var list = encSpecialEntries();
+        if (ui.encRareMeta) {
+            ui.encRareMeta.textContent = list.length
+                ? ('共 ' + list.length + ' 组' + (state.encOn ? '' : ' · 开关未启用'))
+                : '未读取';
+        }
+        if (!list.length) {
+            ui.encRareList.innerHTML = '<div class="enc-empty">未读取到特殊出现配置（DAILY_SPOTS / ZONE_EXTRAS）</div>';
+            return;
+        }
+        ui.encRareList.innerHTML = encSpecialRowsHtml(list);
     }
 
     // ---- 当前地点宝可梦概率（读取冒险进度 → 游戏 zonePool 实时计算，失败时用 HABITATS base 估算）----
@@ -16719,6 +16935,7 @@
         if (ui.encLocWrap) ui.encLocWrap.classList.remove('enc-hide');
         if (ui.encSpWrap) ui.encSpWrap.classList.remove('enc-hide');
         renderEncCurrent();
+        renderEncSpecial();
         if (!habMod || !habOrig) {
             if (ui.encLocMeta) ui.encLocMeta.textContent = '等待加载';
             if (ui.encLoc) { ui.encLoc.innerHTML = ''; ui.encLoc.value = ''; }
