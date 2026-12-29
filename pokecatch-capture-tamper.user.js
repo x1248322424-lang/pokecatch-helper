@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.5.16
+// @version      2.5.17
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -89,7 +89,8 @@
      *   游戏内 Pa() 合并各层后按权重占比抽取；本脚本按 地点/层/物种 直接改写这些数值。
      *   另：丑丑鱼 #349 等不写入 HABITATS，而由 CONFIG.DAILY_SPOTS（每日稀有，按天轮换地点）/
      *   CONFIG.ZONE_EXTRAS（区域额外）按 share 额外注入野怪池；脚本在「遭遇概率修改 → 稀有」页签
-     *   直接改写对应条目的 share（整组占比 0–99.99%，多物种池按池内权重分摊），开关关闭自动还原。
+     *   为每只稀有宝可梦单独配置它在遭遇池中的最终占比（0–99.99%，互不影响），并反推对应条目的
+     *   share / pool 权重（以及 when 条件形态权重），开关关闭自动还原。
      *
      * [野生 / 化石异色（闪光）概率] CONFIG.SHINY_RATE（原始 1/2048）：
      *   生成野生宝可梦时判定：fixedRoll("wild", 种子) < min(1, shinyRate(地区) × buffMult("shiny"))
@@ -372,7 +373,7 @@
         ugBand: 5, // 当前编辑的深度段索引（0~6），默认 150–199 层
         // 各层物品权重覆盖存于 state.ugRaw[band][id] = 游戏原版权重绝对值（缺省 = 用游戏原版）
         // 野生遭遇（HABITATS）：encOv[地点键][层键][物种id] = 权重（只存覆盖值）
-        // 特殊出现池（DAILY_SPOTS / ZONE_EXTRAS，不在 HABITATS 中）：encSpOv[条目键] = 整组占比 share（只存覆盖值）
+        // 稀有出现（DAILY_SPOTS / ZONE_EXTRAS，不在 HABITATS 中）：encSpOv[条目键|物种键] = 该物种在遭遇池中的最终占比（只存覆盖值）
         encOn: false, encLoc: '', encLayer: 'base',
         // 野生异色（闪光）概率：CONFIG.SHINY_RATE 改为 1 / shinyDen（原版 1/2048）
         shinyOn: false, shinyDen: 2048,
@@ -637,7 +638,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.5.16';
+    var SCRIPT_VERSION = '2.5.17';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -2664,12 +2665,21 @@
         64601: '暗黑酋雷姆', 64602: '焰白酋雷姆', 64801: '美洛耶塔 (舞步形态)',
         64901: '盖诺赛克特 (水流卡带)', 64902: '盖诺赛克特 (闪电卡带)',
         64903: '盖诺赛克特 (火焰卡带)', 64904: '盖诺赛克特 (冰冻卡带)',
-        66801: '火炎狮 (雌性)', 66901: '花蓓蓓 (黄花)', 66902: '花蓓蓓 (橙花)',
-        66903: '花蓓蓓 (蓝花)', 66904: '花蓓蓓 (白花)',
+        42101: '樱花儿 (晴天形态)',
+        66801: '火炎狮 (雌性)', 669: '花蓓蓓 (红色)', 66901: '花蓓蓓 (黄色)', 66902: '花蓓蓓 (橙色)',
+        66903: '花蓓蓓 (蓝色)', 66904: '花蓓蓓 (白色)',
         67001: '花叶蒂 (黄花)', 67002: '花叶蒂 (橙花)', 67003: '花叶蒂 (蓝花)', 67004: '花叶蒂 (白花)',
         67101: '花洁夫人 (黄花)', 67102: '花洁夫人 (橙花)', 67103: '花洁夫人 (蓝花)', 67104: '花洁夫人 (白花)',
         67801: '超能妙喵 (雌性)', 68101: '坚盾剑怪 (刀剑形态)', 72001: '胡帕 (解放形态)'
     };
+    // 未知图腾 28 种形态：201=A，20101–20125=B–Z，20126='!'，20127='?'
+    (function () {
+        var letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+        REC_FORM_NAME_CN[201] = '未知图腾 (A)';
+        for (var i = 1; i < letters.length; i++) REC_FORM_NAME_CN[20100 + i] = '未知图腾 (' + letters.charAt(i) + ')';
+        REC_FORM_NAME_CN[20126] = '未知图腾 (!)';
+        REC_FORM_NAME_CN[20127] = '未知图腾 (?)';
+    })();
     function recFormBaseId(id) {
         var n = +id;
         if (!(n >= 10000) || (n > 70000 && n < 80000) || n >= 90000) return 0;
@@ -7190,11 +7200,13 @@
         return typeof v === 'number' && isFinite(v) && v >= 0;
     }
 
-    // ---- 特殊出现池：每日稀有 / 甜甜蜜树 / 区域额外（CONFIG.DAILY_SPOTS / ZONE_EXTRAS）----
-    // 丑丑鱼等不写入普通分布表 HABITATS，而由游戏合成野怪池时按「整组占比」额外注入：
-    //   extra = 基础总权重 × share / (1 - share)，整组最终占＜总池＞的 share。
-    // 每日稀有按天在列表地点里轮换 1 处（Adventure.spotToday 可读当天位置），甜甜蜜树每天轮换 1 处。
-    // 这里直接改 entry.share：0 = 不出现，上限 0.99；多物种池仍按池内权重分摊。
+    // ---- 稀有出现：每日稀有 / 甜甜蜜树 / 区域额外（CONFIG.DAILY_SPOTS / ZONE_EXTRAS）----
+    // 丑丑鱼等不写入普通分布表 HABITATS，而由游戏合成野怪池时按条目额外注入：
+    //   extra = 基础总权重 × share / (1 - share)，整组最终占＜总池＞的 share；组内按 pool 权重分摊。
+    // 这里以「每只稀有宝可梦在遭遇池中的最终占比」为独立配置：
+    //   share = 组内各物种目标占比之和；pool 权重按各自目标占比归一化。
+    //   因此调整某一只只改它自己的占比，组内其他稀有宝可梦占比不变，普通宝可梦按比例缩放剩余部分。
+    //   条件形态（when 层，如晴天樱花儿）按 p = S*q/(1+S*q) 反推 q = p/(S*(1-p)) 写入对应层权重。
     var encSpecialOrig = {};
 
     function encSpecialKey(e, i) {
@@ -7206,25 +7218,76 @@
         return '';
     }
 
+    function encSpecialSnapshot(key, e) {
+        if (Object.prototype.hasOwnProperty.call(encSpecialOrig, key)) return encSpecialOrig[key];
+        var pool = {}, poolW = 0, hasPool = false, singleId = 0;
+        if (e.pool && typeof e.pool === 'object' && !Array.isArray(e.pool)) {
+            hasPool = true;
+            Object.keys(e.pool).forEach(function (k) {
+                var id = Number(k), w = Number(e.pool[k]);
+                if (!(id > 0) || !isFinite(id)) return;
+                if (!(w >= 0) || !isFinite(w)) w = 0;
+                pool[String(id)] = (pool[String(id)] || 0) + w;
+                poolW += w;
+            });
+        } else if (e.id != null && Number(e.id) > 0) {
+            singleId = Number(e.id);
+            pool[String(singleId)] = 1;
+            poolW = 1;
+        }
+        var when = {};
+        if (e.when && typeof e.when === 'object' && !Array.isArray(e.when)) {
+            Object.keys(e.when).forEach(function (layer) {
+                var obj = e.when[layer];
+                if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+                var cp = {};
+                Object.keys(obj).forEach(function (k) {
+                    var id = Number(k), w = Number(obj[k]);
+                    if (id > 0 && isFinite(id) && isFinite(w) && w >= 0) cp[String(id)] = w;
+                });
+                if (Object.keys(cp).length) when[layer] = cp;
+            });
+        }
+        var sh = Number(e.share);
+        if (!isFinite(sh) || sh < 0 || sh >= 1) sh = 0;
+        var orig = { share: sh, pool: pool, poolW: poolW, hasPool: hasPool, singleId: singleId, when: when };
+        encSpecialOrig[key] = orig;
+        return orig;
+    }
+
+    function encSpecialMembers(key, orig) {
+        var out = [];
+        Object.keys(orig.pool).forEach(function (sp) {
+            var id = Number(sp), w = orig.pool[sp];
+            var p = orig.poolW > 0 ? orig.share * w / orig.poolW : 0;
+            out.push({ id: id, kind: 'pool', layer: '', weight: w, origP: p, key: key + '|p:' + id });
+        });
+        Object.keys(orig.when).forEach(function (layer) {
+            Object.keys(orig.when[layer]).forEach(function (sp) {
+                var id = Number(sp), k = orig.when[layer][sp];
+                var q = orig.poolW > 0 ? k / orig.poolW : 0;
+                var x = orig.share * q;
+                var p = x > 0 ? x / (1 + x) : 0;
+                out.push({ id: id, kind: 'when', layer: layer, weight: k, origP: p, key: key + '|w:' + layer + ':' + id });
+            });
+        });
+        return out;
+    }
+
     function encSpecialEntries() {
         var config = cfg || (sealMod && sealMod.CONFIG) || null;
         if (!config) return [];
         var out = [];
         function add(kind, key, entry, zones, label) {
             if (!entry || typeof entry !== 'object' || !key) return;
-            var pool = (entry.pool && typeof entry.pool === 'object' && !Array.isArray(entry.pool)) ? entry.pool : null;
-            var ids = pool
-                ? Object.keys(pool).map(Number).filter(function (n) { return n > 0 && isFinite(n); })
-                : [Number(entry.id)];
-            ids = ids.filter(function (n) { return n > 0 && isFinite(n); });
-            if (!ids.length) return;
-            ids.sort(function (a, b) { return a - b; });
-            var sh = Number(entry.share);
-            if (!isFinite(sh) || sh < 0 || sh >= 1) sh = 0;
-            if (!Object.prototype.hasOwnProperty.call(encSpecialOrig, key)) encSpecialOrig[key] = sh;
+            var orig = encSpecialSnapshot(key, entry);
+            var members = encSpecialMembers(key, orig);
+            if (!members.length) return;
+            var ids = [];
+            members.forEach(function (m) { if (ids.indexOf(m.id) < 0) ids.push(m.id); });
             out.push({
                 kind: kind, key: key, entry: entry, zones: zones.slice(),
-                ids: ids, pool: pool, share: sh, orig: encSpecialOrig[key], label: label
+                ids: ids, members: members, orig: orig, label: label
             });
         }
         if (Array.isArray(config.DAILY_SPOTS)) {
@@ -7242,35 +7305,169 @@
         return out;
     }
 
-    // 把 state.encSpOv 的 share 覆盖套到 CONFIG.DAILY_SPOTS / ZONE_EXTRAS；关闭开关 / 无覆盖时恢复原版
+    function encLegacyShare(it) {
+        var map = state.encSpOv;
+        if (!map || typeof map !== 'object' || !Object.prototype.hasOwnProperty.call(map, it.key)) return null;
+        var v = map[it.key];
+        return (typeof v === 'number' && isFinite(v) && v >= 0 && v < 1) ? v : null;
+    }
+
+    function encLegacyProb(it, m, share) {
+        if (m.kind === 'pool') return it.orig.poolW > 0 ? share * m.weight / it.orig.poolW : 0;
+        var q = it.orig.poolW > 0 ? m.weight / it.orig.poolW : 0;
+        var x = share * q;
+        return x > 0 ? x / (1 + x) : 0;
+    }
+
+    function encMemberHasOv(m) {
+        var map = state.encSpOv;
+        if (!map || typeof map !== 'object') return false;
+        if (!Object.prototype.hasOwnProperty.call(map, m.key)) return false;
+        var v = map[m.key];
+        return typeof v === 'number' && isFinite(v) && v >= 0 && v < 1;
+    }
+
+    // 当前生效目标（仅开关启用时读覆盖；关闭时返回原版占比）
+    function encMemberEffP(it, m) {
+        var map = state.encSpOv;
+        if (map && typeof map === 'object' && Object.prototype.hasOwnProperty.call(map, m.key)) {
+            var v = map[m.key];
+            if (typeof v === 'number' && isFinite(v) && v >= 0 && v < 1) return v;
+        }
+        var lg = encLegacyShare(it);
+        if (lg != null) return encLegacyProb(it, m, lg);
+        return m.origP;
+    }
+
+    function encRoundNum(v) {
+        return Math.round(v * 1e9) / 1e9;
+    }
+
+    function encRestoreSpecial(it) {
+        var e = it.entry, o = it.orig;
+        try { e.share = o.share; } catch (err) { /* ignore */ }
+        if (o.hasPool && e.pool && typeof e.pool === 'object') {
+            Object.keys(o.pool).forEach(function (k) {
+                try { e.pool[k] = o.pool[k]; } catch (err) { /* ignore */ }
+            });
+        }
+        if (e.when && typeof e.when === 'object') {
+            Object.keys(o.when).forEach(function (layer) {
+                if (!e.when[layer] || typeof e.when[layer] !== 'object') return;
+                Object.keys(o.when[layer]).forEach(function (k) {
+                    try { e.when[layer][k] = o.when[layer][k]; } catch (err) { /* ignore */ }
+                });
+            });
+        }
+    }
+
+    function encApplySpecialOne(it, on) {
+        var e = it.entry, o = it.orig;
+        if (!on) { encRestoreSpecial(it); return; }
+        var hasOv = encLegacyShare(it) != null;
+        if (!hasOv) {
+            for (var i = 0; i < it.members.length; i++) {
+                if (encMemberHasOv(it.members[i])) { hasOv = true; break; }
+            }
+        }
+        if (!hasOv) { encRestoreSpecial(it); return; }
+
+        var poolP = {}, poolTotal = 0;
+        it.members.forEach(function (m) {
+            if (m.kind !== 'pool') return;
+            var p = encMemberEffP(it, m);
+            if (!(p >= 0) || !isFinite(p)) p = 0;
+            poolP[m.id] = p;
+            poolTotal += p;
+        });
+        if (poolTotal > 0.9999) {
+            var sc = 0.9999 / poolTotal;
+            Object.keys(poolP).forEach(function (id) { poolP[id] *= sc; });
+            poolTotal = 0.9999;
+        }
+        if (o.hasPool && e.pool && typeof e.pool === 'object') {
+            var baseW = o.poolW > 0 ? o.poolW : 1;
+            Object.keys(o.pool).forEach(function (sp) {
+                var p = poolP[sp] || 0;
+                var w = poolTotal > 0 ? encRoundNum(p / poolTotal * baseW) : o.pool[sp];
+                try { e.pool[sp] = w; } catch (err) { /* ignore */ }
+            });
+        }
+        try { e.share = encRoundNum(poolTotal); } catch (err) { /* ignore */ }
+
+        it.members.forEach(function (m) {
+            if (m.kind !== 'when') return;
+            var p = encMemberEffP(it, m);
+            if (!(p >= 0) || !(p < 1) || !isFinite(p)) p = 0;
+            var q = 0;
+            if (poolTotal > 0 && p > 0) q = p / (poolTotal * (1 - p));
+            var baseW2 = o.poolW > 0 ? o.poolW : 1;
+            if (e.when && e.when[m.layer] && typeof e.when[m.layer] === 'object') {
+                try { e.when[m.layer][m.id] = encRoundNum(q * baseW2); } catch (err) { /* ignore */ }
+            }
+        });
+    }
+
+    // 把 state.encSpOv 的占比覆盖套到 CONFIG.DAILY_SPOTS / ZONE_EXTRAS；关闭开关 / 无覆盖时恢复原版
     function applyEncSpecial() {
         var list = encSpecialEntries();
         if (!list.length) return;
         var on = !!state.encOn;
-        var ovAll = (state.encSpOv && typeof state.encSpOv === 'object') ? state.encSpOv : {};
-        list.forEach(function (it) {
-            var sh = it.orig;
-            if (on && Object.prototype.hasOwnProperty.call(ovAll, it.key)) {
-                var ov = ovAll[it.key];
-                if (typeof ov === 'number' && isFinite(ov) && ov >= 0 && ov < 1) sh = ov;
-            }
-            try { it.entry.share = sh; } catch (e) { /* ignore */ }
-        });
+        list.forEach(function (it) { encApplySpecialOne(it, on); });
     }
 
-    function encSetSpecial(key, pct) {
+    // 旧版（整组 share）覆盖 → 逐物种占比覆盖，保持当时各物种的实际占比
+    function encMigrateSpecial(it) {
+        var map = state.encSpOv;
+        if (!map || typeof map !== 'object') return;
+        var lg = encLegacyShare(it);
+        if (lg == null) { delete map[it.key]; return; }
+        it.members.forEach(function (m) {
+            var p = encRoundNum(encLegacyProb(it, m, lg));
+            if (Math.abs(p - m.origP) < 1e-9) delete map[m.key];
+            else map[m.key] = p;
+        });
+        delete map[it.key];
+    }
+
+    function encSetSpecial(rowKey, pct) {
+        if (!isFinite(pct) || pct < 0 || pct >= 100) return false;
+        var p = Math.round(pct * 100) / 10000;
+        if (!(p >= 0) || p >= 1) return false;
         var list = encSpecialEntries();
-        var item = null;
-        list.forEach(function (it) { if (it.key === key) item = it; });
-        if (!item) return;
-        if (!isFinite(pct) || pct < 0 || pct >= 100) return;
-        var sh = Math.round(pct * 100) / 10000;
-        if (!(sh >= 0) || sh >= 1) return;
+        var it = null, m = null;
+        list.forEach(function (item) {
+            item.members.forEach(function (itemM) {
+                if (itemM.key === rowKey) { it = item; m = itemM; }
+            });
+        });
+        if (!it || !m) return false;
+        encMigrateSpecial(it);
         if (!state.encSpOv || typeof state.encSpOv !== 'object') state.encSpOv = {};
-        if (Math.abs(sh - item.orig) < 1e-9) delete state.encSpOv[key];
-        else state.encSpOv[key] = sh;
+        if (m.kind === 'pool') {
+            var total = 0;
+            it.members.forEach(function (x) {
+                if (x.kind !== 'pool') return;
+                total += x === m ? p : encMemberEffP(it, x);
+            });
+            if (!(total >= 0) || total > 0.9999 + 1e-9) return false;
+            if (total <= 0) {
+                for (var wi = 0; wi < it.members.length; wi++) {
+                    if (it.members[wi].kind === 'when' && encMemberEffP(it, it.members[wi]) > 0) return false;
+                }
+            }
+        } else {
+            var poolTotal = 0;
+            it.members.forEach(function (x) {
+                if (x.kind === 'pool') poolTotal += encMemberEffP(it, x);
+            });
+            if (p > 0 && !(poolTotal > 0)) return false;
+        }
+        if (Math.abs(p - m.origP) < 1e-9) delete state.encSpOv[rowKey];
+        else state.encSpOv[rowKey] = p;
         saveState();
         apply();
+        return true;
     }
 
     function encPctNum(sh) {
@@ -14439,6 +14636,9 @@
             '.enc-nm em{font-style:normal;color:var(--faint);font-size:10px;font-weight:400}',
             '.encrow input{width:62px;flex:none;height:26px;padding:0 6px;border-radius:var(--r-sm);border:1px solid var(--line-2);background:#0a121f;color:#fff;font:11.5px/1.4 ui-monospace,Consolas,monospace;text-align:right;outline:none}',
             '.encrow input.mod{border-color:var(--warn-line);color:#ffdca6}',
+            '.encp-wrap{display:inline-flex;align-items:center;position:relative;flex:none}',
+            '.encp-wrap input{width:68px;padding-right:15px}',
+            '.encp-unit{position:absolute;right:5px;font-size:10px;color:var(--muted);pointer-events:none}',
             '.enc-empty{padding:12px 2px;color:var(--muted);font-size:11.5px;line-height:1.5}',
             '.enc-hide{display:none!important}',
             '.enc-spinfo{padding:2px 0 6px;font-size:11px;color:var(--muted);line-height:1.55}',
@@ -14933,7 +15133,7 @@
             '        <button type="button" class="tab3" data-s3="rate">' + secIco('ui/shiny-charm.png') + '异色</button>',
             '        <button type="button" class="tab3" data-s3="species">' + secIco('pokemon/25.png') + '按宝可梦</button>',
             '        <button type="button" class="tab3" data-s3="loc">' + secIco('ui/tallgrass-icon.png') + '按地点</button>',
-            '        <button type="button" class="tab3" data-s3="rare" title="每日稀有 / 甜甜蜜树 / 区域额外">' + secIco('ui/underground/geode-rare.png') + '稀有</button>',
+            '        <button type="button" class="tab3" data-s3="rare" title="稀有出现概率">' + secIco('ui/underground/geode-rare.png') + '稀有</button>',
             '      </div>',
             '      <div class="s3-pane active" data-s3-pane="enc" data-s3="cur">',
             '        <div class="sec-h"><span class="sec-title">' + secIco('ui/town-map.png') + '当前地点宝可梦概率</span><span class="enc-cur-meta" id="encCurMeta">读取中</span><button type="button" class="mini ghost" id="encCurRefresh" title="重新读取当前地点">↻ 刷新</button></div>',
@@ -14979,8 +15179,7 @@
             '        </div>',
             '      </div>',
             '      <div class="s3-pane" data-s3-pane="enc" data-s3="rare">',
-            '        <div class="sec-h"><span class="sec-title">' + secIco('ui/underground/geode-rare.png') + '稀有 / 特殊出现</span><small class="enc-cur-meta" id="encRareMeta"></small></div>',
-            '        <div class="enc-spinfo" id="encRareInfo">丑丑鱼等不写入普通分布表 HABITATS，而由游戏按「整组占比」额外加入：每日稀有按天在列表地点中轮换 1 处，甜甜蜜树每天轮换 1 处。下面填写整组在遭遇池中的占比（%）：0 = 不出现，最高 99.99；多物种池按池内权重分摊。</div>',
+            '        <div class="sec-h"><span class="sec-title">' + secIco('ui/underground/geode-rare.png') + '稀有出现</span><small class="enc-cur-meta" id="encRareMeta"></small></div>',
             '        <div class="ug-list enc-list" id="encRareList"></div>',
             '        <div class="btns"><button type="button" id="encRareOrig">全部还原</button></div>',
             '      </div>',
@@ -15834,8 +16033,7 @@
             var skey = t.getAttribute('data-key');
             if (skey) {
                 var sn = parseFloat(String(t.value == null ? '' : t.value).trim());
-                if (!isFinite(sn) || sn < 0 || sn >= 100) { renderEnc(); return; }
-                encSetSpecial(skey, sn);
+                if (!encSetSpecial(skey, sn)) renderEnc();
                 return;
             }
             var sp = t.getAttribute('data-sp');
@@ -15898,8 +16096,7 @@
             var key = t.getAttribute('data-key');
             if (!key) return;
             var n = parseFloat(String(t.value == null ? '' : t.value).trim());
-            if (!isFinite(n) || n < 0 || n >= 100) { renderEnc(); return; }
-            encSetSpecial(key, n);
+            if (!encSetSpecial(key, n)) renderEnc();
         });
         if (ui.encRareOrig) ui.encRareOrig.addEventListener('click', function () {
             state.encSpOv = {};
@@ -16668,7 +16865,12 @@
         ui.encSpPick.value = String(sel);
 
         var locs = encSpeciesResults(sel);
-        var spSpecials = encSpecialEntries().filter(function (it) { return it.ids.indexOf(Number(sel)) >= 0; });
+        var spSpecials = [];
+        encSpecialEntries().forEach(function (it) {
+            it.members.forEach(function (m) {
+                if (m.id === Number(sel)) spSpecials.push({ it: it, m: m });
+            });
+        });
         var layerCnt = 0, modCnt = 0;
         locs.forEach(function (g) {
             layerCnt += g.layers.length;
@@ -16676,18 +16878,18 @@
                 if (h.ov && Object.prototype.hasOwnProperty.call(h.ov, String(sel))) modCnt++;
             });
         });
-        var nm = encPokeName(sel) || ('#' + sel);
+        var nm = recMonName(sel) || ('#' + sel);
         var info = '<b>' + hEsc(nm) + ' #' + sel + '</b> · ';
         if (!locs.length && !spSpecials.length) {
-            info += '未收录于分布表（HABITATS 中没有出现）';
+            info += '未收录于分布表';
         } else {
             if (locs.length) {
                 info += '出现于 <b>' + locs.length + '</b> 个地点 / <b>' + layerCnt + '</b> 层' +
                     (modCnt ? ' · 已改 <b>' + modCnt + '</b> 层' : '');
             } else {
-                info += '未收录于普通分布表（HABITATS 中没有出现）';
+                info += '普通分布表未收录';
             }
-            if (spSpecials.length) info += ' · 稀有 / 特殊出现 <b>' + spSpecials.length + '</b> 组';
+            if (spSpecials.length) info += ' · 稀有出现 <b>' + spSpecials.length + '</b> 处';
         }
         if (matches.length > MAX) {
             info += '<br>匹配 ' + matches.length + ' 个，仅列前 ' + MAX + ' 个';
@@ -16695,7 +16897,7 @@
         if (ui.encSpInfo) ui.encSpInfo.innerHTML = info;
         if (!ui.encSpList) return;
         if (!locs.length && !spSpecials.length) {
-            ui.encSpList.innerHTML = '<div class="enc-empty">该宝可梦未收录于分布表（不在 HABITATS 表里）</div>';
+            ui.encSpList.innerHTML = '<div class="enc-empty">该宝可梦未收录于分布表</div>';
             return;
         }
         var html = locs.map(function (g) {
@@ -16726,13 +16928,13 @@
             return h;
         }).join('');
         if (spSpecials.length) {
-            html += '<div class="enc-sphead">稀有 / 特殊出现<small>不在 HABITATS 中 · 按整组占比</small></div>' +
-                encSpecialRowsHtml(spSpecials);
+            html += '<div class="enc-sphead">稀有出现<small>独立占比</small></div>' +
+                spSpecials.map(function (x) { return encSpecialEntryHtml(x.it, x.m); }).join('');
         }
         ui.encSpList.innerHTML = html;
     }
 
-    // ---- 稀有 / 特殊出现（每日稀有 / 甜甜蜜树 / 区域额外）----
+    // ---- 稀有出现（每日稀有 / 甜甜蜜树 / 区域额外）----
 
     function encZoneZh(z) {
         var s = String(z == null ? '' : z);
@@ -16741,65 +16943,87 @@
         return farmZh(nm) || nm;
     }
 
-    function encSpecialToday(it) {
+    function encSpecialTodayRaw(it) {
         if (it.kind !== 'daily' && it.kind !== 'honey') return '';
         try {
             var adv = sealMod && sealMod.Adventure;
             if (adv && typeof adv.spotToday === 'function') {
                 var tz = adv.spotToday(it.entry);
-                if (tz) return '今日：' + encZoneZh(tz);
+                if (tz) return String(tz);
             }
         } catch (e) { /* ignore */ }
         return '';
     }
 
+    function encSpecialGroupMeta(it) {
+        var today = encSpecialTodayRaw(it);
+        if (it.kind === 'daily' && it.zones.length <= 1) {
+            return it.zones.length ? encZoneZh(it.zones[0]) : (today ? encZoneZh(today) : '');
+        }
+        if (it.kind === 'daily' || it.kind === 'honey') {
+            if (today) return '今日：' + encZoneZh(today);
+            return it.zones.length ? ('共 ' + it.zones.length + ' 处') : '';
+        }
+        return it.zones.length ? encZoneZh(it.zones[0]) : '';
+    }
+
+    function encSpecialRowHtml(it, m, opt) {
+        opt = opt || {};
+        var map = state.encSpOv && typeof state.encSpOv === 'object' ? state.encSpOv : {};
+        var nm = recMonName(m.id) || ('#' + m.id);
+        var isMod = encMemberHasOv(m) || encLegacyShare(it) != null;
+        var p = state.encOn ? encMemberEffP(it, m) : m.origP;
+        var pct = encPctNum(p);
+        var sub = [];
+        if (opt.withGroup) {
+            var gm = encSpecialGroupMeta(it);
+            sub.push(it.label + (gm ? ' · ' + gm : ''));
+        }
+        if (m.kind === 'when') sub.push(encLayerLabel(m.layer));
+        if (!state.encOn && encMemberHasOv(m)) sub.push('已存 ' + encPctNum(map[m.key]) + '%');
+        var subHtml = sub.length ? '<small>' + hEsc(sub.join(' · ')) + '</small>' : '';
+        var tip = nm + ' #' + m.id + ' · ' + it.label + ' · 原版 ' + encPctNum(m.origP) + '%';
+        return '<div class="encrow' + (isMod ? ' mod' : '') + '" data-ekey="' + hEsc(it.key) + '">' +
+            '<img class="sp-ico" src="' + ASSET_BASE + 'pokemon/' + m.id + '.png" alt="">' +
+            '<span class="ugn"><span class="enc-nm">' + hEsc(nm) + ' <em>#' + m.id + '</em></span>' + subHtml + '</span>' +
+            '<span class="encp-wrap"><input type="number" class="encw' + (isMod ? ' mod' : '') + '" data-key="' + hEsc(m.key) + '"' +
+            ' step="any" min="0" max="99.99" value="' + hEsc(pct) + '" title="' + hEsc(tip) + '"><span class="encp-unit">%</span></span>' +
+            '</div>';
+    }
+
+    function encSpecialEntryHtml(it, onlyMember) {
+        var mod = encLegacyShare(it) != null || it.members.some(function (m) { return encMemberHasOv(m); });
+        var zonesTxt = it.zones.map(encZoneZh).join('、');
+        var meta = encSpecialGroupMeta(it);
+        var h = '';
+        if (!onlyMember) {
+            h += '<div class="enc-sphead' + (mod ? ' mod' : '') + '" title="' + hEsc(zonesTxt) + '">' +
+                '<span>' + hEsc(it.label) + '</span><small>' + hEsc(meta) + '</small></div>';
+        }
+        if (onlyMember) {
+            h += encSpecialRowHtml(it, onlyMember, { withGroup: true });
+        } else {
+            h += it.members.map(function (m) { return encSpecialRowHtml(it, m, {}); }).join('');
+        }
+        return h;
+    }
+
     function encSpecialRowsHtml(list) {
-        return list.map(function (it) {
-            var names = it.ids.map(function (id) { return encPokeName(id) || ('#' + id); }).join('、');
-            var idsTxt = it.ids.map(function (id) { return '#' + id; }).join(' ');
-            var zm = it.zones.map(encZoneZh).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
-            var zTxt = zm.length > 6 ? zm.slice(0, 5).join('、') + ' 等 ' + zm.length + ' 处' : zm.join('、');
-            var today = encSpecialToday(it);
-            var savedOv = (state.encSpOv && typeof state.encSpOv === 'object' &&
-                Object.prototype.hasOwnProperty.call(state.encSpOv, it.key)) ? state.encSpOv[it.key] : null;
-            var isMod = savedOv != null;
-            var pctTxt = encPctNum(it.share) + '%';
-            var sub = '<small>' + hEsc(it.label) + (today ? ' · ' + hEsc(today) : '') + '</small>' +
-                '<small>' + hEsc(zTxt) + '</small>';
-            if (it.pool) {
-                var tw = 0;
-                Object.keys(it.pool).forEach(function (k) { tw += Number(it.pool[k]) || 0; });
-                var parts = it.ids.map(function (id) {
-                    var w = Number(it.pool[id] != null ? it.pool[id] : it.pool[String(id)]) || 0;
-                    var p = tw > 0 ? it.share * w / tw : 0;
-                    return (encPokeName(id) || ('#' + id)) + ' ' + encPctNum(p) + '%';
-                });
-                sub += '<small>整组 ' + hEsc(pctTxt) + ' · 池内分摊：' + hEsc(parts.join(' / ')) + '</small>';
-            }
-            if (!state.encOn && savedOv != null) {
-                sub += '<small>已存覆盖 ' + hEsc(encPctNum(savedOv)) + '%（开启「启用遭遇权重修改」后生效）</small>';
-            }
-            var tip = names + ' ' + idsTxt + ' · ' + it.label + ' · 整组占比 ' + pctTxt + '（原版 ' + encPctNum(it.orig) + '%）';
-            return '<div class="encrow' + (isMod ? ' mod' : '') + '" data-ekey="' + hEsc(it.key) + '">' +
-                '<img class="sp-ico" src="' + ASSET_BASE + 'pokemon/' + it.ids[0] + '.png" alt="">' +
-                '<span class="ugn"><span class="enc-nm">' + hEsc(names) + ' <em>' + hEsc(idsTxt) + '</em></span>' + sub + '</span>' +
-                '<span class="ugp">' + hEsc(pctTxt) + '</span>' +
-                '<input type="number" class="encw' + (isMod ? ' mod' : '') + '" data-key="' + hEsc(it.key) + '"' +
-                ' step="any" min="0" max="99.99" value="' + hEsc(encPctNum(it.share)) + '" title="' + hEsc(tip) + '">' +
-                '</div>';
-        }).join('');
+        return list.map(function (it) { return encSpecialEntryHtml(it, null); }).join('');
     }
 
     function renderEncSpecial() {
         if (!ui || !ui.encRareList) return;
         var list = encSpecialEntries();
+        var total = 0;
+        list.forEach(function (it) { total += it.members.length; });
         if (ui.encRareMeta) {
             ui.encRareMeta.textContent = list.length
-                ? ('共 ' + list.length + ' 组' + (state.encOn ? '' : ' · 开关未启用'))
+                ? ('共 ' + total + ' 只' + (state.encOn ? '' : ' · 未启用'))
                 : '未读取';
         }
         if (!list.length) {
-            ui.encRareList.innerHTML = '<div class="enc-empty">未读取到特殊出现配置（DAILY_SPOTS / ZONE_EXTRAS）</div>';
+            ui.encRareList.innerHTML = '<div class="enc-empty">未读取到稀有出现配置</div>';
             return;
         }
         ui.encRareList.innerHTML = encSpecialRowsHtml(list);
