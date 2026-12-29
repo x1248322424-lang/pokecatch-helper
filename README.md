@@ -2,7 +2,7 @@
 
 非官方第三方 Tampermonkey 用户脚本，为 [PokeCatch](https://pokecatch-online.app/) 提供配队预测、自动循环与数值修改等辅助功能。
 
-> 当前版本：**v2.5.14** · 适用站点：`pokecatch-online.app`
+> 当前版本：**v2.5.15** · 适用站点：`pokecatch-online.app`
 >
 > 仓库地址：<https://github.com/x1248322424-lang/pokecatch-helper>
 
@@ -21,6 +21,8 @@
 ### 自动更新
 
 脚本头部已配置 `@updateURL` / `@downloadURL`（指向本仓库的 raw 地址），油猴会定期检查并自动更新到新版本。
+面板右上角也提供醒目的「**脚本更新**」按钮：点击后直接打开油猴更新页面，在页面中点击「更新 / 重新安装」确认，完成后刷新游戏页面即可；更新中 / 打开成功 / 被弹窗拦截或离线时会给出对应状态提示。
+
 如果 `raw.githubusercontent.com` 访问慢或被拦截，可改用 jsDelivr 镜像地址覆盖安装：
 <https://cdn.jsdelivr.net/gh/x1248322424-lang/pokecatch-helper@main/pokecatch-capture-tamper.user.js>
 
@@ -30,7 +32,7 @@
 - **游戏内嵌面板**：在游戏队伍选择界面（`#evt-pick`）内嵌推荐阵容，支持一键上阵与拖动。
 - **自动循环**：定点循环、自动孵蛋、定点特殊遭遇必出开关等。
 - **数值修改**：捕捉概率、固定捕获率战斗、经验倍率（支持填写 + 下拉档位）、遭遇权重、异色概率、掉落、口味（含彩色宝可方块每次使用增加点数）、游戏城玩法等。
-- **界面**：右下角「PokeCatch 助手」浮动按钮可拖动移动。
+- **界面**：右下角「PokeCatch 助手」浮动按钮可拖动移动；面板右上角有「脚本更新」按钮。
 
 ## 注意事项
 

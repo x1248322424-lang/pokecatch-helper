@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.5.14
+// @version      2.5.15
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -633,6 +633,10 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
+    var SCRIPT_VERSION = '2.5.15';
+    var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
+    var updBusy = false;
+    var updToastTimer = 0;
     var ugShownBand = 5; // 面板 21 个输入框当前对应哪个深度段
     var PRED_TGTS = {}; // 预测条目可跳转目标：pk -> [{region, chapter, label}]
     var PRED_SEL = {};  // 多地点条目下拉选择：pk -> index（跨刷新保留）
@@ -14500,7 +14504,7 @@
             // ---- UI 统一层：统一间距、控件尺寸、三级导航与信息条 ----
             '.wrap{--muted:#93a5c0;--faint:#697b99;--ctl-w:128px}',
             '.panel{width:404px;padding:12px;background:linear-gradient(180deg,#0c1424 0,#0a111c 140px)}',
-            '.head{margin:-12px -12px 10px;padding:10px 12px;gap:10px}',
+            '.head{position:relative;margin:-12px -12px 10px;padding:10px 12px;gap:10px}',
             '.brand-ico{width:20px;height:20px}',
             '.brand{gap:7px}',
             '.ttl{font-size:13px;letter-spacing:.02em}',
@@ -14531,6 +14535,15 @@
             '.status{margin:0 0 8px;padding:6px 9px;border-radius:var(--r-sm);border:1px solid var(--line);background:rgba(255,255,255,.02);font-size:11px;color:var(--muted);line-height:1.45}',
             '.status.ok{color:#a8e9c6;border-color:var(--ok-line);background:var(--ok-soft)}',
             '.status.warn{color:#f2c88b;border-color:var(--warn-line);background:var(--warn-soft)}',
+            '.upd-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:26px;padding:0 10px;border-radius:var(--r-sm);border:1px solid var(--accent-line);background:linear-gradient(180deg,rgba(91,155,245,.28),rgba(91,155,245,.12));color:#eaf3ff;font:inherit;font-size:11px;font-weight:700;line-height:1;white-space:nowrap;flex:none;cursor:pointer;transition:background .15s,border-color .15s,box-shadow .15s,opacity .15s}',
+            '.upd-btn:hover{background:rgba(91,155,245,.32);border-color:#7db2ff;box-shadow:0 0 0 2px rgba(91,155,245,.16)}',
+            '.upd-btn:active{transform:translateY(1px)}',
+            '.upd-btn:disabled,.upd-btn.busy{opacity:.62;cursor:progress;box-shadow:none;transform:none;border-color:var(--line-2)}',
+            '.upd-toast{position:absolute;left:12px;right:12px;top:calc(100% + 6px);z-index:30;display:none;padding:7px 10px;border-radius:var(--r-sm);border:1px solid var(--line-2);background:#101b2d;color:var(--txt-2);font-size:11px;font-weight:500;line-height:1.5;text-align:left;white-space:normal;box-shadow:0 10px 26px rgba(0,0,0,.55);animation:pcIn .14s ease-out}',
+            '.upd-toast.show{display:block}',
+            '.upd-toast.ok{color:#b6f0d2;border-color:var(--ok-line);background:rgba(14,35,29,.97)}',
+            '.upd-toast.bad{color:#ffc2c2;border-color:rgba(239,125,125,.45);background:rgba(44,20,24,.97)}',
+            '.upd-toast a{color:#8fc0ff;text-decoration:underline;cursor:pointer}',
             '.card{padding:2px 10px;margin-bottom:8px}',
             '.swrow{min-height:42px;padding:7px 10px;margin-bottom:8px;gap:10px}',
             '.swrow .lab{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:1px;font-size:12px;font-weight:600;line-height:1.35}',
@@ -14652,6 +14665,53 @@
         try { localStorage.setItem(FAB_POS_KEY, JSON.stringify({ left: Math.round(left), top: Math.round(top) })); } catch (e) { /* ignore */ }
     }
 
+    // ---- 脚本更新：打开油猴更新页（站点 CSP 禁止跨域 fetch，无法在页面内直接下载比对版本） ----
+    function updToastShow(html, kind) {
+        if (!ui || !ui.updToast) return;
+        var el = ui.updToast;
+        el.className = 'upd-toast show' + (kind ? ' ' + kind : '');
+        el.innerHTML = html;
+        if (updToastTimer) { try { clearTimeout(updToastTimer); } catch (e) { /* ignore */ } updToastTimer = 0; }
+        updToastTimer = setTimeout(function () {
+            updToastTimer = 0;
+            if (ui && ui.updToast) ui.updToast.className = 'upd-toast';
+        }, kind === 'bad' ? 10000 : 7000);
+    }
+    function updSetBusy(busy) {
+        updBusy = !!busy;
+        if (!ui || !ui.updBtn) return;
+        ui.updBtn.disabled = !!busy;
+        if (ui.updBtn.classList) {
+            if (busy) ui.updBtn.classList.add('busy'); else ui.updBtn.classList.remove('busy');
+        }
+        ui.updBtn.textContent = busy ? '更新中…' : '脚本更新';
+        try { ui.updBtn.setAttribute('aria-busy', busy ? 'true' : 'false'); } catch (e) { /* ignore */ }
+    }
+    function updRun() {
+        if (updBusy) return;
+        if (!ui || !ui.updBtn) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            updToastShow('更新失败：当前设备处于离线状态，请连接网络后重试。', 'bad');
+            return;
+        }
+        updSetBusy(true);
+        updToastShow('正在打开发更新页面（当前 v' + hEsc(SCRIPT_VERSION) + '）…', '');
+        var w = null;
+        try { w = window.open(SCRIPT_UPDATE_PAGE, '_blank'); } catch (e) { w = null; }
+        if (!w) {
+            updSetBusy(false);
+            updToastShow('更新失败：浏览器拦截了新窗口。请允许本站弹出窗口后重试，或' +
+                '<a href="' + hEsc(SCRIPT_UPDATE_PAGE) + '" target="_blank" rel="noopener">手动打开更新页面</a>。', 'bad');
+            return;
+        }
+        try { w.opener = null; } catch (e) { /* ignore */ }
+        setTimeout(function () {
+            updSetBusy(false);
+            updToastShow('已打开脚本更新页面：请在打开的页面中点击「更新 / 重新安装」确认；若提示已是最新版本则无需更新，完成后刷新本页生效。' +
+                '若页面未加载，可<a href="' + hEsc(SCRIPT_UPDATE_PAGE) + '" target="_blank" rel="noopener">点此重试</a>。', 'ok');
+        }, 350);
+    }
+
     function mount() {
         if (ui) return;
         var host = document.createElement('div');
@@ -14683,6 +14743,8 @@
             '          <span class="ttl" id="ttl">捕捉概率修改</span>',
             '        </div>',
             '      </div>',
+            '      <button type="button" class="upd-btn" id="updBtn" title="打开油猴更新页面，安装最新版本脚本">脚本更新</button>',
+            '      <div class="upd-toast" id="updToast" role="status" aria-live="polite"></div>',
             '    </div>',
             '    <div class="cats" id="catBar">',
             '      <button type="button" class="cat" id="catPred" data-cat="pred" title="预测">' + secIco('ui/mega-symbol.png') + '预测</button>',
@@ -15069,6 +15131,8 @@
             panel: root.getElementById('panel'),
             fab: root.getElementById('fab'),
             dot: root.getElementById('dot'),
+            updBtn: root.getElementById('updBtn'),
+            updToast: root.getElementById('updToast'),
             ttl: root.getElementById('ttl'),
             tabCap: root.getElementById('tabCap'),
             tabXp: root.getElementById('tabXp'),
@@ -15293,6 +15357,13 @@
         ['click', 'pointerdown', 'mousedown', 'keydown', 'keyup', 'wheel', 'touchstart'].forEach(function (ev) {
             root.addEventListener(ev, function (e) { e.stopPropagation(); });
         });
+
+        if (ui.updBtn) {
+            ui.updBtn.addEventListener('click', function (e) {
+                if (e && e.stopPropagation) e.stopPropagation();
+                updRun();
+            });
+        }
 
         ui.fab.addEventListener('click', function () {
             if (ui.fab._recDragSkipClick) { ui.fab._recDragSkipClick = false; return; }
