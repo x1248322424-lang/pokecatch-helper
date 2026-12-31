@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.7.2
+// @version      2.7.3
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -639,7 +639,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.7.2';
+    var SCRIPT_VERSION = '2.7.3';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -12507,7 +12507,7 @@
             '  </div>',
             '  <div class="rec-embed-body" id="recEvtBody">',
             '    <div class="rec-pred" id="recEvtPred">',
-            '      <div class="rec-pred-line"><span class="rec-pred-label" id="recEvtPredLabel">测算中</span><span class="rec-pred-pct" id="recEvtPredPct">—</span></div>',
+            '      <div class="rec-pred-line"><span class="rec-pred-label" id="recEvtPredLabel"></span><span class="rec-pred-pct" id="recEvtPredPct">—</span></div>',
             '      <div class="rec-pred-bar"><i id="recEvtPredBar"></i></div>',
             '    </div>',
             '    <div class="rec-note" id="recEvtNote" style="display:none"></div>',
@@ -14436,7 +14436,7 @@
             var occAchBase = Math.max(0, num(ugOccAct.floor, 0));
             var occAchTgt = Math.max(1, num(occMax, 1));
             var occAchPct = Math.max(0, Math.min(100, occAchBase / occAchTgt * 100));
-            fc.predLabel = '目标达成进度 · ' + occState + ' ' + Math.round(occAchBase) + ' 层 / 目标 F' + occAchTgt;
+            fc.predLabel = '';
             fc.predPct = occAchPct.toFixed(1) + '%';
             fc.predFill = occAchPct;
             fc.predTone = occAchBase >= occAchTgt - 1e-9 ? 'ok' : 'warn';
@@ -14483,17 +14483,13 @@
                 fc.pending = true; fc.live = true;
                 var ugPd = Math.max(0, num(layer && layer.done, 0));
                 var ugPr = Math.max(1, num(layer && layer.runs, REC_UG_SIM_RUNS));
-                if (layer && layer.phase === 'seed') {
-                    fc.predLabel = '配队测算中 · 读取本次种子';
-                    fc.predPct = '…';
-                    fc.predFill = 4;
-                    fc.metricsHtml = '读取游戏种子中…';
-                } else {
-                    fc.predLabel = '配队测算中 · 游戏引擎模拟';
-                    fc.predPct = ugPd + '/' + ugPr;
-                    fc.predFill = Math.max(0, Math.min(100, ugPd / ugPr * 100));
-                    fc.metricsHtml = '模拟中 ' + ugPd + '/' + ugPr + ' 局';
-                }
+                // 总进度条：读取种子占 4%，模拟推进到 60%，后台择优 60%–99%
+                var ugFill = (layer && layer.phase === 'seed') ? 4 : (4 + ugPd / ugPr * 56);
+                ugFill = Math.max(0, Math.min(99, ugFill));
+                fc.predLabel = '';
+                fc.predPct = ugFill.toFixed(1) + '%';
+                fc.predFill = ugFill;
+                fc.metricsHtml = '';
             } else {
                 fc.realSim = layer.source === 'game';
                 fc.fallback = layer.source !== 'game';
@@ -14538,7 +14534,7 @@
                 var ugAchBase = ugAchHasStable ? stableFloor : num(layer.meanFloor, 0);
                 var ugAchTgt = Math.max(1, num(layer.targetFloor, 1));
                 var ugAchPct = Math.max(0, Math.min(100, ugAchBase / ugAchTgt * 100));
-                fc.predLabel = '目标达成进度 · ' + (ugAchHasStable ? '稳定可达 ' : '可达 ') + Math.round(ugAchBase) + ' 层 / 目标 F' + ugAchTgt;
+                fc.predLabel = '';
                 fc.predPct = ugAchPct.toFixed(1) + '%';
                 fc.predFill = ugAchPct;
                 fc.predTone = ugAchBase >= ugAchTgt - 1e-9 ? 'ok' : 'warn';
@@ -14547,11 +14543,11 @@
                         var ugPkEv = Math.max(0, num(ugPickSt.evals, 0));
                         var ugPkTot = Math.max(1, num(ugPickSt.total, 0));
                         fc.live = true;
-                        fc.predLabel = '配队择优中 · 稳定强度评估';
-                        fc.predPct = ugPkEv + (ugPickSt.total ? '/' + Math.round(ugPkTot) : ' 组');
-                        fc.predFill = Math.max(2, Math.min(96, ugPkEv / ugPkTot * 100));
+                        var ugPkFill = Math.max(60, Math.min(99, 60 + ugPkEv / ugPkTot * 39));
+                        fc.predLabel = '';
+                        fc.predPct = ugPkFill.toFixed(1) + '%';
+                        fc.predFill = ugPkFill;
                         fc.predTone = '';
-                        fc.metricsHtml += '<div class="rec-formula">后台按稳定强度择优中…（同强度再挑当前种子手气，完成后自动更新推荐阵容）</div>';
                         fc.noCache = true;
                     } else if (plan && plan.ugPickRefined) {
                         fc.metricsHtml += '<div class="rec-formula">阵容已按稳定强度择优（同强度取当前种子手气较顺）</div>';
@@ -14583,7 +14579,7 @@
                 var cAchBase = num(layerC.meanFloor, 0);
                 var cAchTgt = Math.max(1, num(layerC.targetFloor, cMax));
                 var cAchPct = Math.max(0, Math.min(100, cAchBase / cAchTgt * 100));
-                fc.predLabel = '目标达成进度 · 期望 ' + cAchBase.toFixed(1) + ' 层 / 目标 F' + cAchTgt;
+                fc.predLabel = '';
                 fc.predPct = cAchPct.toFixed(1) + '%';
                 fc.predFill = cAchPct;
                 fc.predTone = cAchBase >= cAchTgt - 1e-9 ? 'ok' : 'warn';
@@ -14609,7 +14605,7 @@
                 var tAchBase = num(layerT.meanFloor, 0);
                 var tAchTgt = Math.max(1, num(layerT.targetFloor, tMax));
                 var tAchPct = Math.max(0, Math.min(100, tAchBase / tAchTgt * 100));
-                fc.predLabel = '目标达成进度 · 期望 ' + tAchBase.toFixed(1) + ' 层 / 目标 F' + tAchTgt;
+                fc.predLabel = '';
                 fc.predPct = tAchPct.toFixed(1) + '%';
                 fc.predFill = tAchPct;
                 fc.predTone = tAchBase >= tAchTgt - 1e-9 ? 'ok' : 'warn';
@@ -14713,7 +14709,7 @@
             try { fc = recForecast(v.setup, plan, v.tier, v.save, v.setup.modeKey, win); } catch (eFc) { fc = null; }
             if (fc) {
                 txt = fc.title || ((mode.name || v.setup.modeKey || '配队') + ' · ' + (tgt.name || '—'));
-                metTxt = fc.metricsHtml || '—';
+                metTxt = (fc.metricsHtml != null && fc.metricsHtml !== '') ? fc.metricsHtml : (fc.pending ? '' : '—');
                 hidePred = !!fc.hidePred;
                 predLabelTxt = fc.predLabel || '';
                 predPctTxt = fc.predPct || '—';
@@ -14799,26 +14795,21 @@
         var store = null;
         try { store = recUgRealSim(setup, picked, thKey, rStart.start, tier, save); } catch (eS) { store = null; }
         if (store && store.state === 'run') {
-            if (store.phase === 'seed') {
-                return { label: '配队测算中 · 读取本次种子', pct: '…', fill: 4, metrics: '读取游戏种子中…' };
+            var fill = 4;
+            if (store.phase !== 'seed') {
+                var dn = (store.results || []).length, rn = Math.max(1, num(store.planned, REC_UG_SIM_RUNS));
+                fill = 4 + dn / rn * 56;
             }
-            var dn = (store.results || []).length, rn = Math.max(1, num(store.planned, REC_UG_SIM_RUNS));
-            return {
-                label: '配队测算中 · 游戏引擎模拟', pct: dn + '/' + rn,
-                fill: Math.max(0, Math.min(100, dn / rn * 100)),
-                metrics: '模拟中 ' + dn + '/' + rn + ' 局'
-            };
+            fill = Math.max(0, Math.min(99, fill));
+            return { label: '', pct: fill.toFixed(1) + '%', fill: fill, metrics: '' };
         }
         var pick = null;
         try { pick = recUgPickStatus(setup, (v.plan && v.plan.rows) || [], tier, save); } catch (eP) { pick = null; }
         if (pick && pick.state === 'run') {
             var ev = Math.max(0, num(pick.evals, 0));
             var tot = Math.max(1, num(pick.total, 0));
-            return {
-                label: '配队择优中 · 稳定强度评估',
-                pct: ev + (pick.total ? '/' + Math.round(tot) : ' 组'),
-                fill: Math.max(2, Math.min(96, ev / tot * 100))
-            };
+            var pkFill = Math.max(60, Math.min(99, 60 + ev / tot * 39));
+            return { label: '', pct: pkFill.toFixed(1) + '%', fill: pkFill, metrics: '' };
         }
         return { finished: true };
     }
