@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.6
+// @version      2.8.7
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -646,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.6';
+    var SCRIPT_VERSION = '2.8.7';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -12180,7 +12180,10 @@
     // 读取自己当前的宝可梦（背包 + 寄养屋），按「种类 + 闪光 / 普通」分别返回重复判定表：
     //   own[id]         = 拥有至少一只该种闪光（接收侧 → 重复闪光）
     //   giveDup[id]     = 同种闪光在同一归属地区 ≥ 2 只（给出侧 → 还有备份，可放心交换）
-    //   ownNorm[id]     = 拥有至少一只该种普通（接收侧 → 重复）
+    //   ownNorm[id]     = 拥有至少一只该种普通
+    //   ownDup[id]      = 拥有两只或以上同种闪光（重复 / 接收侧用）
+    //   giveDup[id]     = 同种闪光在同一归属地区 ≥ 2 只（给出侧 → 还有备份，可放心交换）
+    //   ownDupNorm[id]  = 拥有两只或以上同种普通（重复 / 接收侧用）
     //   giveDupNorm[id] = 同种普通在同一归属地区 ≥ 2 只（给出侧 → 还有备份，可放心交换）
     function tradeDupAnalyze() {
         var G = tradeDupGame();
@@ -12205,10 +12208,12 @@
             return String(m.reg == null ? '' : m.reg);
         };
         var own = {}, giveDup = {}, ownNorm = {}, giveDupNorm = {}, bucket = {};
+        var ownCnt = {}, ownNormCnt = {};
         list.forEach(function (m) {
             var id = String(m.id);
             var sh = !!m.shiny;
-            if (sh) own[id] = true; else ownNorm[id] = true;
+            if (sh) { own[id] = true; ownCnt[id] = (ownCnt[id] || 0) + 1; }
+            else { ownNorm[id] = true; ownNormCnt[id] = (ownNormCnt[id] || 0) + 1; }
             var h = id + '|' + homeOf(m) + '|' + (sh ? 's' : 'n');
             bucket[h] = (bucket[h] || 0) + 1;
         });
@@ -12218,7 +12223,12 @@
             if (parts[2] === 's') giveDup[parts[0]] = true;
             else giveDupNorm[parts[0]] = true;
         });
-        return { own: own, giveDup: giveDup, ownNorm: ownNorm, giveDupNorm: giveDupNorm };
+        // 2026-12 用户反馈：交易 / 闪光交易里的「重复」是指拥有两只或两只以上，
+        // 只有 1 只时（无论接收侧还是给出侧）都不应标重复
+        var ownDup = {}, ownDupNorm = {};
+        Object.keys(ownCnt).forEach(function (id) { if (ownCnt[id] >= 2) ownDup[id] = true; });
+        Object.keys(ownNormCnt).forEach(function (id) { if (ownNormCnt[id] >= 2) ownDupNorm[id] = true; });
+        return { own: own, giveDup: giveDup, ownNorm: ownNorm, giveDupNorm: giveDupNorm, ownDup: ownDup, ownDupNorm: ownDupNorm };
     }
 
     function tradeDupVisible() {
@@ -12384,8 +12394,11 @@
                         dup = !!(shiny ? snap.giveDup[info.id] : snap.giveDupNorm[info.id]);
                         if (dup) tip = shiny ? '重复闪光：你还有同种闪光，可放心用于交换' : '重复：你还有同种宝可梦，可放心用于交换';
                     } else if (info.get) {
-                        dup = !!(shiny ? snap.own[info.id] : snap.ownNorm[info.id]);
-                        if (dup) tip = shiny ? '重复闪光：你已拥有该闪光，再获得只算重复' : '重复：你已拥有该宝可梦，再获得只加经验';
+                        // 接收侧（如交易详情抽屉里对方给出的宝可梦）：重复同样按「拥有两只或以上」判定，
+                        // 只拥有 1 只时不算重复（原来用 ≥1 会把你唯一的一只也标成重复）
+                        var gd = shiny ? snap.ownDup : snap.ownDupNorm;
+                        dup = !!(gd && gd[info.id]);
+                        if (dup) tip = shiny ? '重复闪光：你已有两只或以上同种闪光' : '重复：你已有两只或以上同种宝可梦';
                     } else if (info.give) {
                         dup = !!(shiny ? snap.giveDup[info.id] : snap.giveDupNorm[info.id]);
                         if (dup) tip = shiny ? '重复闪光：你还有同种闪光，可放心用于交换' : '重复：你还有同种宝可梦，可放心用于交换';
