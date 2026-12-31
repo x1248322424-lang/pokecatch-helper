@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.7.3
+// @version      2.7.4
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -639,7 +639,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.7.3';
+    var SCRIPT_VERSION = '2.7.4';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -14871,16 +14871,7 @@
             '*{box-sizing:border-box}',
             '.wrap{--bg:#0a111c;--bg-2:#0d1523;--surface:#121c2c;--surface-2:#172338;--surface-3:#1d2b43;--line:rgba(146,170,212,.14);--line-2:rgba(146,170,212,.27);--txt:#e8eff9;--txt-2:#c2cfe4;--muted:#93a5c0;--faint:#697b99;--accent:#5b9bf5;--accent-2:#3a76d2;--accent-soft:rgba(91,155,245,.14);--accent-line:rgba(91,155,245,.42);--ok:#4fd598;--ok-soft:rgba(79,213,152,.12);--ok-line:rgba(79,213,152,.36);--warn:#f0b45f;--warn-soft:rgba(240,180,95,.12);--warn-line:rgba(240,180,95,.34);--bad:#ef7d7d;--r-lg:14px;--r-md:10px;--r-sm:7px;--r-xs:5px;font:12.5px/1.5 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--txt);position:relative;-webkit-font-smoothing:antialiased;--ctl-w:128px}',
             'button{font-family:inherit}',
-            '.fab{display:flex;align-items:center;gap:7px;height:34px;padding:0 12px 0 9px;border-radius:999px;border:1px solid var(--line-2);background:linear-gradient(180deg,#17233a,#101a2a);color:var(--txt);font:inherit;font-size:12px;font-weight:600;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.4);transition:border-color .15s,box-shadow .15s;touch-action:none;user-select:none;-webkit-user-select:none;white-space:nowrap;flex:none}',
-            '.fab:hover{border-color:var(--accent-line);box-shadow:0 8px 24px rgba(0,0,0,.48)}',
-            '.fab img{width:20px;height:20px;object-fit:contain;image-rendering:pixelated;flex:none}',
-            '.fab.dragging{cursor:grabbing;border-color:var(--accent-line)}',
-            '.wrap.panel-left .panel{right:auto;left:0}',
-            '.wrap.panel-down .panel{bottom:auto;top:44px}',
-            '.dot{width:7px;height:7px;border-radius:50%;background:var(--faint);flex:none}',
-            '.dot.on{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}',
-            '.dot.off{background:var(--bad);box-shadow:0 0 0 3px rgba(239,125,125,.14)}',
-            '.panel{position:absolute;right:0;bottom:44px;width:404px;max-width:calc(100vw - 24px);max-height:calc(100vh - 92px);overflow-y:auto;padding:12px;border-radius:var(--r-lg);border:1px solid var(--line-2);background:linear-gradient(180deg,#0c1424 0,#0a111c 140px);box-shadow:0 18px 50px rgba(0,0,0,.58);display:none;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}',
+            '.panel{position:fixed;right:16px;top:64px;width:min(404px,calc(100vw - 24px));max-height:calc(100vh - 80px);overflow-y:auto;pointer-events:auto;padding:12px;border-radius:var(--r-lg);border:1px solid var(--line-2);background:linear-gradient(180deg,#0c1424 0,#0a111c 140px);box-shadow:0 18px 50px rgba(0,0,0,.58);display:none;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}',
             '.panel.open{display:block;animation:pcIn .16s ease-out}',
             '@keyframes pcIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}',
             '.panel::-webkit-scrollbar{width:6px}',
@@ -15289,21 +15280,157 @@
             '.panel-foot .foot-ver:hover{color:var(--txt);border-color:var(--line-2)}',
     ].join('');
 
-    // 悬浮按钮位置记忆（拖动后保存，缺省仍为右下角）
-    var FAB_POS_KEY = 'pc.capture.tamper.fabPos';
-    var recFabRelayout = null; // 由 mount 内的拖动模块赋值：挂到页面后 / 窗口缩放时重新钳制位置
-    function recFabLoadPos() {
+    // ---- 游戏内嵌入口：面板宿主挂进游戏 #app，顶栏「在线信息」左侧放游戏风格的打开按钮 ----
+    var recEntry = { btn: null, dot: null, style: null, mo: null, timer: 0, onResize: null };
+    var REC_ENTRY_CSS = [
+        '#pc-tb-open{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:var(--control-h,38px);padding:0 12px 0 10px;box-sizing:border-box;border:2px solid var(--line,rgba(146,170,212,.32));border-radius:999px;background:transparent;color:var(--text,#e8eff9);font:inherit;font-size:var(--fs-caption,12px);font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:border-color .15s,background .15s,transform .1s;-webkit-tap-highlight-color:transparent}',
+        '#pc-tb-open:hover{border-color:var(--line-hover,rgba(146,170,212,.6));background:var(--panel-2,rgba(146,170,212,.1))}',
+        '#pc-tb-open:active{transform:scale(.97)}',
+        '#pc-tb-open.open{border-color:var(--accent,var(--red,#e35d5d));background:var(--panel-2,rgba(146,170,212,.1))}',
+        '#pc-tb-open img{width:22px;height:22px;object-fit:contain;image-rendering:pixelated;display:block;flex:none}',
+        '#pc-tb-open .pc-tb-dot{position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:50%;background:var(--muted,#8b93a7);box-shadow:0 0 0 2px var(--bg,#0a111c);pointer-events:none}',
+        '#pc-tb-open .pc-tb-dot.on{background:var(--green,#4fd598)}',
+        '#pc-tb-open .pc-tb-dot.off{background:var(--danger,#ef7d7d)}',
+        '#pc-tb-open .l{display:inline-block;line-height:1}',
+        '@media (max-width:720px){#pc-tb-open{width:var(--control-h,38px);padding:0}#pc-tb-open .l{display:none}}'
+    ].join('');
+    function recEntryEnsureStyle() {
         try {
-            var raw = localStorage.getItem(FAB_POS_KEY);
-            if (!raw) return null;
-            var o = JSON.parse(raw);
-            if (!o || typeof o.left !== 'number' || typeof o.top !== 'number') return null;
-            if (!isFinite(o.left) || !isFinite(o.top)) return null;
-            return { left: o.left, top: o.top };
-        } catch (e) { return null; }
+            if (recEntry.style && recEntry.style.parentNode) return;
+            if (typeof document === 'undefined' || !document.head || !document.createElement) return;
+            var st = document.getElementById ? document.getElementById('pc-tb-entry-style') : null;
+            if (!st) {
+                st = document.createElement('style');
+                st.id = 'pc-tb-entry-style';
+                st.textContent = REC_ENTRY_CSS;
+                document.head.appendChild(st);
+            }
+            recEntry.style = st;
+        } catch (e) { /* ignore */ }
     }
-    function recFabSavePos(left, top) {
-        try { localStorage.setItem(FAB_POS_KEY, JSON.stringify({ left: Math.round(left), top: Math.round(top) })); } catch (e) { /* ignore */ }
+    function recEntryPosition() {
+        if (!ui || !ui.panel || !ui.panel.style) return;
+        var vw = 1024, vh = 768;
+        try {
+            if (typeof window !== 'undefined' && window) {
+                vw = window.innerWidth || vw;
+                vh = window.innerHeight || vh;
+            }
+            if (document.documentElement) {
+                vw = document.documentElement.clientWidth || vw;
+                vh = document.documentElement.clientHeight || vh;
+            }
+        } catch (e0) { /* ignore */ }
+        var top = 64, right = 16, maxH = Math.max(160, vh - 80);
+        try {
+            var bar = document.querySelector ? (document.querySelector('#topbar') || document.querySelector('.topbar')) : null;
+            var acts = bar && bar.querySelector ? (bar.querySelector('.tb-acts') || bar) : bar;
+            var br = bar && bar.getBoundingClientRect ? bar.getBoundingClientRect() : null;
+            var ar = acts && acts.getBoundingClientRect ? acts.getBoundingClientRect() : null;
+            if (br && br.height > 0) top = Math.max(8, Math.round(br.bottom + 8));
+            if (ar && ar.width > 0) {
+                right = Math.max(12, Math.round(vw - ar.right));
+                if (!(br && br.height > 0)) top = Math.max(8, Math.round(ar.bottom + 8));
+            }
+            maxH = Math.max(160, Math.floor(vh - top - 12));
+        } catch (e1) { /* ignore */ }
+        var stl = ui.panel.style;
+        stl.top = top + 'px';
+        stl.right = right + 'px';
+        stl.left = 'auto';
+        stl.bottom = 'auto';
+        stl.maxHeight = maxH + 'px';
+    }
+    function recEntryToggle(force) {
+        if (!ui || !ui.panel) return false;
+        panelOpen = typeof force === 'boolean' ? force : !panelOpen;
+        if (ui.panel.classList) ui.panel.classList.toggle('open', panelOpen);
+        if (recEntry.btn) {
+            recEntry.btn.setAttribute('aria-expanded', panelOpen ? 'true' : 'false');
+            if (recEntry.btn.classList) recEntry.btn.classList.toggle('open', panelOpen);
+        }
+        if (panelOpen) {
+            recEntryPosition();
+            if (activeTab === 'drop') renderPrediction();
+            if (activeTab === 'hatch') renderHatch();
+        }
+        return panelOpen;
+    }
+    function recEntryMount() {
+        // 1) 宿主挂进游戏容器 #app（脚本面板成为游戏 DOM 的一部分；找不到时退回 body）
+        try {
+            var app = document.getElementById ? document.getElementById('app') : null;
+            if (!app && document.querySelector) app = document.querySelector('#app');
+            var parent = app || document.body || document.documentElement;
+            var hostEl = ui && ui.host;
+            if (parent && hostEl && hostEl.parentNode !== parent && parent.appendChild) parent.appendChild(hostEl);
+        } catch (e0) { /* ignore */ }
+        // 2) 顶栏按钮：紧贴「在线信息」#tb-online 左侧
+        if (recEntry.btn && recEntry.btn.parentNode) return true;
+        var acts = null;
+        try {
+            acts = document.querySelector ? (document.querySelector('#topbar .tb-acts') || document.querySelector('#topbar') || document.querySelector('.tb-acts')) : null;
+        } catch (e1) { acts = null; }
+        if (!acts || !acts.appendChild) return false;
+        recEntryEnsureStyle();
+        var btn = null;
+        try {
+            btn = document.createElement('button');
+            btn.type = 'button';
+            btn.id = 'pc-tb-open';
+            btn.title = 'PokeCatch 助手 v' + SCRIPT_VERSION + '（点击打开 / 收起助手面板）';
+            btn.setAttribute('aria-label', '打开 PokeCatch 助手面板');
+            btn.setAttribute('aria-expanded', panelOpen ? 'true' : 'false');
+            btn.innerHTML = '<img src="' + ASSET_BASE + 'items/poke-ball.png" alt=""><span class="l">助手</span><i class="pc-tb-dot" aria-hidden="true"></i>';
+            btn.addEventListener('click', function (e) {
+                if (e && e.stopPropagation) e.stopPropagation();
+                recEntryToggle();
+            });
+        } catch (e2) { btn = null; }
+        if (!btn) return false;
+        var ref = null;
+        try { ref = document.getElementById ? document.getElementById('tb-online') : null; } catch (e3) { ref = null; }
+        if (!ref && acts.querySelector) { try { ref = acts.querySelector('#tb-online'); } catch (e4) { ref = null; } }
+        try {
+            if (ref && ref.parentNode === acts && acts.insertBefore) acts.insertBefore(btn, ref);
+            else if (acts.firstChild && acts.insertBefore) acts.insertBefore(btn, acts.firstChild);
+            else acts.appendChild(btn);
+        } catch (e5) {
+            try { acts.appendChild(btn); } catch (e6) { return false; }
+        }
+        recEntry.btn = btn;
+        recEntry.dot = btn.querySelector ? btn.querySelector('.pc-tb-dot') : null;
+        if (panelOpen && btn.classList) btn.classList.add('open');
+        return true;
+    }
+    function recEntryInstall() {
+        try { recEntryMount(); } catch (e) { /* ignore */ }
+        try {
+            if (!recEntry.mo && typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
+                recEntry.mo = new MutationObserver(function () {
+                    if (!recEntry.btn || !recEntry.btn.parentNode) { try { recEntryMount(); } catch (e) { /* ignore */ } }
+                });
+                recEntry.mo.observe(document.body, { childList: true, subtree: true });
+            }
+        } catch (e) { /* ignore */ }
+        try {
+            if (!recEntry.timer && typeof setInterval === 'function') {
+                recEntry.timer = setInterval(function () {
+                    try { if (!recEntry.btn || !recEntry.btn.parentNode) recEntryMount(); } catch (e) { /* ignore */ }
+                }, 1000);
+            }
+        } catch (e) { /* ignore */ }
+        try {
+            var win = (typeof window !== 'undefined' && window) ? window : null;
+            if (win && win.addEventListener && !recEntry.onResize) {
+                recEntry.onResize = function () { if (panelOpen) recEntryPosition(); };
+                win.addEventListener('resize', recEntry.onResize);
+            }
+        } catch (e) { /* ignore */ }
+        try {
+            var entryHost = (typeof window !== 'undefined' && window) ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+            if (entryHost) entryHost.__pcEntry = { mount: recEntryMount, toggle: recEntryToggle, position: recEntryPosition };
+        } catch (e) { /* ignore */ }
     }
 
     // ---- 脚本更新：打开油猴更新页（站点 CSP 禁止跨域 fetch，无法在页面内直接下载比对版本） ----
@@ -15357,7 +15484,7 @@
         if (ui) return;
         var host = document.createElement('div');
         host.id = 'pc-capture-tamper-host';
-        host.style.cssText = 'all:initial;position:fixed;z-index:2147483000;right:18px;bottom:18px;';
+        host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483000;pointer-events:none;';
         var root = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
         try {
             root.addEventListener('error', function (e) {
@@ -15773,10 +15900,6 @@
             '    </div>',
             '    <div class="panel-foot"><span class="foot-dot"></span><span>PokeCatch 助手 · 仅本地生效</span><span class="foot-sp"></span><span class="foot-ver" id="verFoot" title="当前脚本版本 v' + SCRIPT_VERSION + ' · 点击查看">v' + SCRIPT_VERSION + '</span></div>',
             '  </div>',
-            '  <button type="button" class="fab" id="fab" title="PokeCatch 助手 v' + SCRIPT_VERSION + '（按住可拖动）">',
-            '    <img src="' + ASSET_BASE + 'items/poke-ball.png" alt="">',
-            '    <span class="dot" id="dot"></span><span>PokeCatch 助手</span>',
-            '  </button>',
             '</div>'
         ]).join('');
 
@@ -15784,8 +15907,6 @@
             root: root,
             host: host,
             panel: root.getElementById('panel'),
-            fab: root.getElementById('fab'),
-            dot: root.getElementById('dot'),
             updBtn: root.getElementById('updBtn'),
             updToast: root.getElementById('updToast'),
             verBadge: root.getElementById('verBadge'),
@@ -16031,101 +16152,6 @@
         }
         if (ui.verBadge) ui.verBadge.addEventListener('click', function (e) { if (e && e.stopPropagation) e.stopPropagation(); showVersionInfo(); });
         if (ui.verFoot) ui.verFoot.addEventListener('click', function (e) { if (e && e.stopPropagation) e.stopPropagation(); showVersionInfo(); });
-
-        ui.fab.addEventListener('click', function () {
-            if (ui.fab._recDragSkipClick) { ui.fab._recDragSkipClick = false; return; }
-            panelOpen = ui.panel.classList.toggle('open');
-            ui.fab.setAttribute('aria-expanded', panelOpen ? 'true' : 'false');
-            if (panelOpen && activeTab === 'drop') renderPrediction();
-            if (panelOpen && activeTab === 'hatch') renderHatch();
-        });
-
-        // 悬浮按钮拖动（Pointer Events）：位移超过阈值才算拖动，松手后吸附在视口内并记住位置
-        (function () {
-            var DRAG_MIN = 4;
-            var EDGE = 4;
-            var dragging = null;
-            var win = (typeof window !== 'undefined' && window) ? window : null;
-            function viewW() { return (win && win.innerWidth) || (document.documentElement && document.documentElement.clientWidth) || 0; }
-            function viewH() { return (win && win.innerHeight) || (document.documentElement && document.documentElement.clientHeight) || 0; }
-            function clampPos(left, top) {
-                var r = ui.fab.getBoundingClientRect ? ui.fab.getBoundingClientRect() : null;
-                var w = (r && r.width) || 120, h = (r && r.height) || 34;
-                var maxL = Math.max(EDGE, viewW() - w - EDGE);
-                var maxT = Math.max(EDGE, viewH() - h - EDGE);
-                return { left: Math.min(Math.max(left, EDGE), maxL), top: Math.min(Math.max(top, EDGE), maxT) };
-            }
-            function applyPos(left, top) {
-                var p = clampPos(left, top);
-                host.style.left = p.left + 'px';
-                host.style.top = p.top + 'px';
-                host.style.right = 'auto';
-                host.style.bottom = 'auto';
-                var r = ui.fab.getBoundingClientRect ? ui.fab.getBoundingClientRect() : null;
-                var hasRect = !!(r && r.width > 0 && r.height > 0);
-                var wrap = root.querySelector ? root.querySelector('.wrap') : null;
-                // 拖动过的位置：面板朝空间更大的一侧展开，并按侧边剩余空间限制尺寸，避免被视口裁掉
-                if (wrap && wrap.classList && hasRect && host.style.left && host.style.left !== 'auto') {
-                    var spaceLeft = r.left + r.width - 8;        // 面板从按钮右侧对齐向左展开时可用宽度
-                    var spaceRight = viewW() - r.left - 8;       // 面板从按钮左侧对齐向右展开时可用宽度
-                    var spaceUp = r.top - 44 - 8;
-                    var spaceDown = viewH() - (r.top + 44) - 8;
-                    var extendRight = spaceRight > spaceLeft;
-                    var flipDown = spaceDown > spaceUp;
-                    wrap.classList.toggle('panel-left', extendRight);
-                    wrap.classList.toggle('panel-down', flipDown);
-                    if (ui.panel && ui.panel.style) {
-                        ui.panel.style.maxWidth = Math.max(160, Math.floor(extendRight ? spaceRight : spaceLeft)) + 'px';
-                        ui.panel.style.maxHeight = Math.max(140, Math.floor(flipDown ? spaceDown : spaceUp)) + 'px';
-                    }
-                }
-                return p;
-            }
-            function onDown(e) {
-                if (e.pointerType === 'mouse' && e.button !== 0) return;
-                var hr = host.getBoundingClientRect ? host.getBoundingClientRect() : { left: 0, top: 0 };
-                dragging = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: hr.left, oy: hr.top, moved: false };
-                try { if (ui.fab.setPointerCapture && e.pointerId != null) ui.fab.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-            }
-            function onMove(e) {
-                if (!dragging || (dragging.id != null && e.pointerId != null && e.pointerId !== dragging.id)) return;
-                var dx = e.clientX - dragging.sx, dy = e.clientY - dragging.sy;
-                if (!dragging.moved && Math.abs(dx) < DRAG_MIN && Math.abs(dy) < DRAG_MIN) return;
-                dragging.moved = true;
-                ui.fab.classList.add('dragging');
-                applyPos(dragging.ox + dx, dragging.oy + dy);
-                if (e.cancelable) e.preventDefault();
-                if (e.stopPropagation) e.stopPropagation();
-            }
-            function onUp(e) {
-                if (!dragging || (dragging.id != null && e.pointerId != null && e.pointerId !== dragging.id)) return;
-                var moved = dragging.moved;
-                dragging = null;
-                ui.fab.classList.remove('dragging');
-                try { if (ui.fab.releasePointerCapture && e.pointerId != null && ui.fab.hasPointerCapture && ui.fab.hasPointerCapture(e.pointerId)) ui.fab.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-                if (!moved) return;
-                // 屏蔽拖动结束后浏览器补发的 click，避免误开关面板
-                ui.fab._recDragSkipClick = true;
-                var hr = host.getBoundingClientRect ? host.getBoundingClientRect() : { left: 0, top: 0 };
-                var p = applyPos(hr.left, hr.top);
-                recFabSavePos(p.left, p.top);
-                setTimeout(function () { ui.fab._recDragSkipClick = false; }, 0);
-            }
-            if (ui.fab.addEventListener) ui.fab.addEventListener('pointerdown', onDown);
-            recFabRelayout = function () {
-                if (!host.style.left || host.style.left === 'auto') return;
-                var hr = host.getBoundingClientRect ? host.getBoundingClientRect() : null;
-                if (hr && hr.width > 0) applyPos(hr.left, hr.top);
-            };
-            if (win && win.addEventListener) {
-                win.addEventListener('pointermove', onMove, true);
-                win.addEventListener('pointerup', onUp, true);
-                win.addEventListener('pointercancel', onUp, true);
-                win.addEventListener('resize', recFabRelayout);
-            }
-            var saved = recFabLoadPos();
-            if (saved) applyPos(saved.left, saved.top);
-        })();
 
         // 页面回到前台：补一次自动孵蛋检查（后台标签页计时器可能被浏览器节流）
         try {
@@ -16898,9 +16924,7 @@
             if (pk && isFinite(i) && i >= 0) PRED_SEL[pk] = i;
         });
 
-        var parent = document.body || document.documentElement;
-        parent.appendChild(host);
-        if (typeof recFabRelayout === 'function') { try { recFabRelayout(); } catch (e) { /* ignore */ } }
+        recEntryInstall();
         syncInputs();
         render();
         renderPrediction();
@@ -17803,7 +17827,7 @@
         if (ui.swrowEnc) ui.swrowEnc.classList.toggle('dis', !state.encOn);
         if (ui.swrowShiny) ui.swrowShiny.classList.toggle('dis', !state.shinyOn);
         var anyOn = state.capOn || state.xpOn || state.dropOn || state.encOn || state.shinyOn || state.farmOn || state.tasteOn || state.tasteBoostOn || state.hatchOn || state.slotOn || state.pachiFillOn || state.pushOn;
-        ui.dot.className = 'dot ' + (!cfg ? '' : anyOn ? 'on' : 'off');
+        if (recEntry.dot) recEntry.dot.className = 'pc-tb-dot ' + (!cfg ? '' : anyOn ? 'on' : 'off');
 
         if (cfg) {
             if (anyOn) {
