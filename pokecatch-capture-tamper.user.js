@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.7.5
+// @version      2.7.6
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -639,7 +639,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.7.5';
+    var SCRIPT_VERSION = '2.7.6';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -649,6 +649,9 @@
     var PRED_GROUP_KEY = ['boss', 'wild', 'spot', 'special']; // 预测分组：超级 Boss / 野生掉落 / 定点仪式 / 特殊途径
     var PRED_GROUP_TITLE = { boss: '超级 Boss', wild: '野生掉落', spot: '定点仪式', special: '特殊途径' };
     var PRED_FOLD = { main: true, boss: true, wild: true, spot: true, special: true }; // 预测折叠状态：true = 展开
+    var PRED_FILTER = 'all'; // Mega 石卡片筛选：all / boss / wild / spot / special
+    var PRED_PICK = null;    // Mega 石当前选中的卡片 pk
+    var PRED_ROWS = {};      // Mega 石渲染缓存：pk -> { r, gk, tgts }
     var predMsgTimer = null;
     var jumpTimer = null;
     var farmPatch = null;      // Adventure.step 包装：{ adv, orig }
@@ -11374,85 +11377,114 @@
         };
     }
 
-    function predRowHtml(r, pk, tgts) {
+    // ---- Mega 石预测卡片：立绘 + 属性石角标 + 状态行 + 底部详情栏 ----
+    function predStoneKey(r) {
+        var k = r.bossKey || r.key || '';
+        return (k && /^[a-z0-9-]+$/i.test(k)) ? k : '';
+    }
+    function predSpeciesOf(r) {
+        var k = r.bossKey || r.key || '';
+        if (r.multiGem || /^charizardite/i.test(k)) return 6; // 喷火龙X/Y 合并条目
+        return REC_MEGA_SPECIES[k] || 0;
+    }
+    function predCardStatus(r) {
+        var o = r.owned || {};
+        if (o.g && o.s) return { txt: '普通✓ 异色✓', tone: 'ok' };
+        if (r.prog) return { txt: '普通 ' + r.prog.g + '/' + r.prog.need + ' · 异色 ' + r.prog.s + '/' + r.prog.need, tone: 'next' };
+        if (r.nextText) return { txt: r.nextText, tone: 'next' };
+        if (r.next) {
+            var u = r.unit || '场';
+            var d = r.next.dist === 0 ? ('下一' + u) : ('差' + r.next.dist + u);
+            return { txt: d + '→' + (r.next.shiny ? '异色' : '普通'), tone: 'next' };
+        }
+        if (o.g) return { txt: '缺异色', tone: 'sh' };
+        if (o.s) return { txt: '缺普通', tone: 'warn' };
+        return { txt: r.short || '待达成条件', tone: 'mut' };
+    }
+    function predDetailText(r) {
+        var parts = [];
+        if (r.cond) parts.push(r.cond);
+        if (r.bossKey) {
+            var ws = aliveWin(todayWindows(r.bossKey));
+            parts.push(ws.length ? ('今日可打 ' + fmtWin(ws)) : '今日无时段');
+        }
+        if (r.next && r.next.waitBattles && r.next.waitBattles > 0) parts.push('还需等 ' + r.next.waitBattles + ' 场战斗');
+        return parts.join(' · ');
+    }
+    function predIconsHtml(r, artCls) {
+        var icoKey = predStoneKey(r);
+        var sp = predSpeciesOf(r);
+        var orb = (icoKey && sp)
+            ? '<span class="mp-orb"><img src="' + ASSET_BASE + 'items/' + icoKey + '.png" alt=""></span>'
+            : '';
+        var art = '';
+        if (sp) art = '<img class="' + artCls + '" src="' + ASSET_BASE + 'pokemon/' + sp + '.png" alt="">';
+        else if (icoKey) art = '<img class="' + artCls + '" src="' + ASSET_BASE + 'items/' + icoKey + '.png" alt="">';
+        return orb + art;
+    }
+    function predCardHtml(rec, pk) {
+        var r = rec.r;
         var done = !!(r.owned && r.owned.g && r.owned.s);
         var hot = !done && rowIsHot(r);
-        var badges = '';
-        if (r.owned && r.owned.g) badges += '<span class="pbadge pg">普</span>';
-        if (r.owned && r.owned.s) badges += '<span class="pbadge ps">异</span>';
-        if (!r.owned || (!r.owned.g && !r.owned.s)) badges += '<span class="pbadge pn">无</span>';
+        var st = predCardStatus(r);
         var chip = predDropChip(r);
         var chipHtml = chip
             ? '<span class="pdrop' + (chip.mod ? ' mod' : '') + '" title="' + hEsc(chip.tip) + '">' + hEsc(chip.txt) + '</span>'
             : '';
-
-        var nextTxt = '';
-        var subTxt = '';
-        if (r.prog) {
-            nextTxt = '普通 ' + r.prog.g + '/' + r.prog.need + ' · 异色 ' + r.prog.s + '/' + r.prog.need;
-            subTxt = r.cond || '';
-        } else if (done) {
-            nextTxt = '已毕业';
-            subTxt = r.short || r.cond || '';
-        } else if (r.nextText) {
-            nextTxt = r.nextText;
-            subTxt = r.short || r.cond || '';
-        } else if (r.next) {
-            var u = r.unit || '场';
-            var d = r.next.dist === 0 ? ('下一' + u) : ('差 ' + r.next.dist + ' ' + u);
-            var gname = r.next.gem ? (NAMES[r.next.gem] || r.next.gem) : '';
-            var extra = (gname && gname !== r.label) ? '（' + gname + '）' : '';
-            nextTxt = d + ' → ' + (r.next.shiny ? '异色' : '普通') + extra;
-            subTxt = r.cond || '';
-        } else {
-            nextTxt = r.owned && r.owned.g ? '缺异色' : (r.owned && r.owned.s ? '缺普通' : '待达成条件');
-            subTxt = r.short || r.cond || '';
+        var hasTgt = !!(rec.tgts && rec.tgts.length);
+        return '<button type="button" class="mp-card' + (done ? ' done' : '') + (hot ? ' hot' : '') +
+            (hasTgt ? ' canjump' : '') + (PRED_PICK === pk ? ' sel' : '') + '"' +
+            ' data-pk="' + hEsc(pk) + '" data-g="' + hEsc(rec.gk) + '" title="' + hEsc(r.cond || '') + '">' +
+            '<span class="mp-tile">' + chipHtml + predIconsHtml(r, 'mp-art') +
+            '<span class="mp-tag ' + (done ? 'got' : 'no') + '">' + (done ? '已得' : '未得') + '</span></span>' +
+            '<span class="mp-name">' + hEsc(r.label) + '</span>' +
+            '<span class="mp-st ' + st.tone + '" title="' + hEsc(st.txt) + '">' + hEsc(st.txt) + '</span>' +
+            '</button>';
+    }
+    function predDetailHtml(pk) {
+        var rec = PRED_ROWS[pk];
+        if (!rec) return '';
+        var r = rec.r;
+        var tgts = rec.tgts || [];
+        var done = !!(r.owned && r.owned.g && r.owned.s);
+        var st = predCardStatus(r);
+        var det = predDetailText(r);
+        var act = '';
+        var row2 = '';
+        if (tgts.length === 1) {
+            var t0 = tgts[0];
+            act = '<button type="button" class="pgo" data-pk="' + hEsc(pk) + '" title="' +
+                hEsc('打开地图并定位到 章节 #' + t0.chapter + (t0.region ? ' · ' + (REGION_CN[t0.region] || t0.region) : '')) +
+                '">查看详情 ›</button>';
+        } else if (tgts.length > 1) {
+            var si = PRED_SEL[pk] != null ? PRED_SEL[pk] : 0;
+            if (!(si >= 0 && si < tgts.length)) si = 0;
+            var opts = '';
+            tgts.forEach(function (t, i) {
+                opts += '<option value="' + i + '"' + (i === si ? ' selected' : '') + '>' +
+                    hEsc(t.label || ('章节 #' + t.chapter)) + '</option>';
+            });
+            row2 = '<div class="mp-det-row2"><span class="mp-det-lbl">前往</span>' +
+                '<select class="pjsel" data-pk="' + hEsc(pk) + '" title="选择要前往的地点">' + opts + '</select>' +
+                '<button type="button" class="pgo" data-pk="' + hEsc(pk) + '" title="打开地图并定位到所选地点所在章节">查看详情 ›</button></div>';
         }
-
-        if (r.bossKey) {
-            var ws = aliveWin(todayWindows(r.bossKey));
-            var wtxt = ws.length ? ('今日可打 ' + fmtWin(ws)) : '今日无时段';
-            subTxt = (subTxt ? subTxt + ' · ' : '') + wtxt;
-        }
-        if (r.next && r.next.waitBattles && r.next.waitBattles > 0) {
-            subTxt += ' · 还需等 ' + r.next.waitBattles + ' 场战斗';
-        }
-        var actHtml = '';
-        if (tgts && tgts.length) {
-            if (tgts.length === 1) {
-                var t0 = tgts[0];
-                actHtml = '<button type="button" class="pgo" data-pk="' + hEsc(pk) + '" title="' +
-                    hEsc('打开地图并定位到 章节 #' + t0.chapter + (t0.region ? ' · ' + (REGION_CN[t0.region] || t0.region) : '')) +
-                    '">前往章节</button>';
-            } else {
-                var si = PRED_SEL[pk] != null ? PRED_SEL[pk] : 0;
-                if (!(si >= 0 && si < tgts.length)) si = 0;
-                var opts = '';
-                tgts.forEach(function (t, i) {
-                    opts += '<option value="' + i + '"' + (i === si ? ' selected' : '') + '>' +
-                        hEsc(t.label || ('章节 #' + t.chapter)) + '</option>';
-                });
-                actHtml = '<span class="pact"><select class="pjsel" data-pk="' + hEsc(pk) + '" title="选择要前往的地点">' +
-                    opts + '</select><button type="button" class="pgo" data-pk="' + hEsc(pk) +
-                    '" title="打开地图并定位到所选地点所在章节">前往</button></span>';
-            }
-        }
-        var hasTgt = !!(tgts && tgts.length);
-        var icoKey = r.bossKey || r.key || '';
-        var icoHtml = (icoKey && /^[a-z0-9-]+$/i.test(icoKey))
-            ? '<img class="prow-ico" src="' + ASSET_BASE + 'items/' + icoKey + '.png" alt="">'
-            : '';
-        return '<div class="prow' + (done ? ' done' : '') + (hot ? ' hot' : '') + (hasTgt ? ' canjump' : '') + '"' +
-            (hasTgt ? ' data-pk="' + hEsc(pk) + '"' : '') +
-            ' title="' + hEsc(r.cond || '') + '">' +
-            '<div class="pmain">' + icoHtml + '<span class="pname">' + hEsc(r.label) + '</span>' + badges + chipHtml +
-            '<span class="pnext">' + hEsc(nextTxt) + '</span>' +
-            (hot ? '<span class="phot">' + (r.bossKey ? '可打' : '现在可刷') + '</span>' : '') +
-            '</div>' +
-            ((subTxt || actHtml)
-                ? '<div class="psub">' + (subTxt ? '<span class="psubtxt">' + hEsc(subTxt) + '</span>' : '') + actHtml + '</div>'
-                : '') +
-            '</div>';
+        return '<div class="mp-det">' +
+            '<div class="mp-det-row">' +
+            '<span class="mp-det-ico">' + predIconsHtml(r, 'mp-dart') + '</span>' +
+            '<div class="mp-det-main">' +
+            '<div class="mp-det-name">' + hEsc(r.label) +
+            '<span class="mp-tag ' + (done ? 'got' : 'no') + '">' + (done ? '已得' : '未得') + '</span>' +
+            '<span class="mp-st inl ' + st.tone + '">' + hEsc(st.txt) + '</span></div>' +
+            (det ? '<div class="mp-det-sub" title="' + hEsc(det) + '">' + hEsc(det) + '</div>' : '') +
+            '</div>' + act + '</div>' + row2 + '</div>';
+    }
+    function predJump(pk) {
+        var tgts = PRED_TGTS[pk];
+        if (!tgts || !tgts.length) return;
+        var idx = PRED_SEL[pk] != null ? PRED_SEL[pk] : 0;
+        if (!(idx >= 0 && idx < tgts.length)) idx = 0;
+        var tg = tgts[idx];
+        jumpChapter(tg.region, tg.chapter, tg.label);
     }
 
     // 主折叠：Mega 石预测整体展开 / 收起
@@ -11467,27 +11499,10 @@
         }
     }
 
-    // 分组折叠：超级 Boss / 野生掉落 / 定点仪式 / 特殊途径
-    function applyPredGroupFold(gk) {
-        var open = PRED_FOLD[gk] !== false;
-        var box = null;
-        try {
-            if (ui && ui.predList && ui.predList.querySelector) box = ui.predList.querySelector('.pred-group[data-g="' + gk + '"]');
-        } catch (e) { box = null; }
-        if (!box) { renderPrediction(); return; }
-        box.className = 'pred-group' + (open ? '' : ' folded');
-        var btn = null, rows = null;
-        try { btn = box.querySelector('.pred-sec'); rows = box.querySelector('.pred-rows'); } catch (e) { /* ignore */ }
-        if (rows) rows.style.display = open ? '' : 'none';
-        if (btn) {
-            try { btn.setAttribute('aria-expanded', open ? 'true' : 'false'); } catch (e) { /* ignore */ }
-            btn.title = '点击' + (open ? '收起' : '展开') + '「' + (PRED_GROUP_TITLE[gk] || gk) + '」';
-        }
-    }
-
     function renderPrediction() {
         if (!ui || !ui.predList) return;
         PRED_TGTS = {};
+        PRED_ROWS = {};
         var save = readGameSave();
         if (!save || !save.trainer) {
             ui.predSum.textContent = '无存档';
@@ -11504,7 +11519,8 @@
             if (a && (+a[0] || 0) + (+a[1] || 0) > 0) ownG++;
             if (b && (+b[0] || 0) + (+b[1] || 0) > 0) ownS++;
         });
-        ui.predSum.textContent = '普通 ' + ownG + '/' + MEGA_KEYS.length + ' · 异色 ' + ownS + '/' + MEGA_KEYS.length;
+        var total = MEGA_KEYS.length;
+        ui.predSum.textContent = '普通 ' + ownG + '/' + total + ' · 异色 ' + ownS + '/' + total;
 
         var groups;
         try {
@@ -11513,32 +11529,60 @@
             ui.predList.innerHTML = '<div class="pred-empty">预测失败：' + hEsc(e && e.message || e) + '</div>';
             return;
         }
-        var html = '';
+        var groupCount = {};
+        var allPks = [];
         groups.forEach(function (g, gi) {
-            var done = 0;
-            g.rows.forEach(function (r) { if (r.owned.g && r.owned.s) done++; });
             var gk = PRED_GROUP_KEY[gi] || ('g' + gi);
-            var gOpen = PRED_FOLD[gk] !== false;
-            var rowsHtml = '';
+            groupCount[gk] = 0;
             g.rows.forEach(function (r, ri) {
                 var pk = r.bossKey ? ('b_' + r.bossKey)
                     : r.key ? ('r_' + r.key)
                     : ('i_' + gi + '_' + ri);
                 var tgts = rowTargets(r);
                 if (tgts.length) PRED_TGTS[pk] = tgts;
-                rowsHtml += predRowHtml(r, pk, tgts);
+                PRED_ROWS[pk] = { r: r, gk: gk, tgts: tgts };
+                allPks.push(pk);
+                groupCount[gk] += r.multiGem ? 2 : 1;
             });
-            html += '<div class="pred-group' + (gOpen ? '' : ' folded') + '" data-g="' + gk + '">' +
-                '<button type="button" class="pred-sec" data-gfold="' + gk + '" aria-expanded="' + (gOpen ? 'true' : 'false') +
-                '" title="点击' + (gOpen ? '收起' : '展开') + '「' + hEsc(PRED_GROUP_TITLE[gk] || g.title) + '」">' +
-                '<span class="fold-arrow">▾</span><span class="gname">' + hEsc(g.title) + '</span>' +
-                '<small>' + done + '/' + g.rows.length + '</small></button>' +
-                '<div class="pred-rows">' + rowsHtml + '</div></div>';
         });
+        if (PRED_FILTER !== 'all' && !Object.prototype.hasOwnProperty.call(groupCount, PRED_FILTER)) PRED_FILTER = 'all';
+        var vis = allPks.filter(function (pk) { return PRED_FILTER === 'all' || PRED_ROWS[pk].gk === PRED_FILTER; });
+        if (!PRED_PICK || !PRED_ROWS[PRED_PICK] || vis.indexOf(PRED_PICK) < 0) {
+            PRED_PICK = vis.length ? vis[0] : null;
+        }
+
+        // 每 5 秒自动刷新时保留卡片网格的滚动位置
+        var scroll = 0;
+        try {
+            var oldGrid = ui.predList.querySelector ? ui.predList.querySelector('.mp-grid') : null;
+            if (oldGrid) scroll = oldGrid.scrollTop || 0;
+        } catch (e) { scroll = 0; }
+
+        var html = '<div class="mp-head">' +
+            '<div class="mp-title"><img class="sec-ico" src="' + ASSET_BASE + 'ui/mega-symbol.png" alt="">Mega 石</div>' +
+            '<span class="mp-stat"><b>' + ownG + ' / ' + total + '</b><span class="k">普通</span></span>' +
+            '<span class="mp-stat sh"><span class="k">异色</span><b>' + ownS + ' / ' + total + '</b></span>' +
+            '</div>' +
+            '<div class="mp-chips">' +
+            '<button type="button" class="mp-chip' + (PRED_FILTER === 'all' ? ' on' : '') + '" data-mpfilter="all">全部<i>' + total + '</i></button>';
+        groups.forEach(function (g, gi) {
+            var gk = PRED_GROUP_KEY[gi] || ('g' + gi);
+            html += '<button type="button" class="mp-chip' + (PRED_FILTER === gk ? ' on' : '') + '" data-mpfilter="' + hEsc(gk) + '">' +
+                hEsc(PRED_GROUP_TITLE[gk] || g.title) + '<i>' + (groupCount[gk] || 0) + '</i></button>';
+        });
+        html += '</div><div class="mp-grid">';
+        vis.forEach(function (pk) { html += predCardHtml(PRED_ROWS[pk], pk); });
+        html += '</div>';
+        if (PRED_PICK && PRED_ROWS[PRED_PICK]) html += predDetailHtml(PRED_PICK);
+        else html += '<div class="mp-det mp-det-empty">点击卡片查看详情与前往方式</div>';
         if (state.dropOn) {
             html += '<div class="pred-warn">按原版掉率推算 · 随掉落修改联动</div>';
         }
         ui.predList.innerHTML = html;
+        try {
+            var newGrid = ui.predList.querySelector ? ui.predList.querySelector('.mp-grid') : null;
+            if (newGrid && scroll > 0) newGrid.scrollTop = scroll;
+        } catch (e) { /* ignore */ }
     }
 
     // ---------------------------------------------------------------- 交易页：重复高亮（闪光 / 普通）
@@ -14964,44 +15008,67 @@
             '.pred-box.folded .fold-h .fold-arrow{transform:rotate(-90deg)}',
             '.pred-box.folded .fold-body{display:none}',
             '.fold-body{border-top:1px solid var(--line);padding:2px 8px 4px}',
-            '.pred-list{max-height:46vh;overflow:auto;margin:0 -4px;padding:0 4px 2px;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}',
-            '.pred-list::-webkit-scrollbar{width:6px}',
-            '.pred-list::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:3px}',
-            '.pred-group{margin:6px 0 2px}',
-            '.pred-sec{display:flex;align-items:center;gap:6px;width:100%;padding:7px 8px;border:0;border-radius:var(--r-sm);background:var(--surface-2);color:var(--txt-2);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;text-align:left;transition:background .15s}',
-            '.pred-sec:hover{background:var(--surface-3)}',
-            '.pred-sec .gname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-            '.pred-sec small{padding:1px 6px;border-radius:999px;background:rgba(255,255,255,.05);color:var(--muted);font-weight:500;font-size:10px;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}',
-            '.pred-group.folded .pred-sec .fold-arrow{transform:rotate(-90deg)}',
-            '.pred-group.folded .pred-rows{display:none}',
-            '.pred-rows{padding:2px 0 0}',
-            '.prow{padding:8px 4px;border-bottom:1px solid rgba(146,170,212,.08)}',
-            '.prow:last-child{border-bottom:0}',
-            '.prow.done{opacity:.48}',
-            '.prow.hot{background:var(--warn-soft);border-radius:var(--r-sm);box-shadow:inset 2px 0 0 var(--warn)}',
-            '.pmain{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
-            '.prow-ico{width:22px;height:22px;object-fit:contain;image-rendering:pixelated;flex:none}',
-            '.pname{font-size:12px;font-weight:600;color:var(--txt)}',
-            '.pnext{font-size:11.5px;color:#8fe3b6;margin-left:2px;font-variant-numeric:tabular-nums}',
-            '.prow.done .pnext{color:var(--faint)}',
-            '.prow.hot .pnext{color:#ffdca6}',
-            '.phot{margin-left:auto;font-size:10px;color:#2a1c05;background:var(--warn);border-radius:4px;padding:1px 5px;font-weight:700}',
-            '.psub{display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap;font-size:10.5px;color:var(--muted);margin-top:3px;line-height:1.45}',
-            '.psubtxt{flex:1;min-width:0}',
-            '.prow.canjump{cursor:pointer}',
+            '.pred-list{margin:0 -4px;padding:0 4px 2px}',
+            '.mp-head{display:flex;align-items:center;gap:6px;margin:8px 2px 7px;min-height:20px}',
+            '.mp-title{flex:1;min-width:0;display:flex;align-items:center;gap:5px;font-size:13px;font-weight:700;color:#cfe0ff;letter-spacing:.2px}',
+            '.mp-stat{display:inline-flex;align-items:baseline;gap:3px;font-size:10px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}',
+            '.mp-stat b{font-size:12.5px;font-weight:700;color:#e8eff9}',
+            '.mp-stat .k{font-size:9.5px;color:var(--muted)}',
+            '.mp-stat.sh{margin-left:6px}',
+            '.mp-stat.sh b{color:#ffd166}',
+            '.mp-chips{display:flex;gap:3px;overflow-x:auto;padding:1px 2px 7px;scrollbar-width:none}',
+            '.mp-chips::-webkit-scrollbar{display:none}',
+            '.mp-chip{flex:none;display:inline-flex;align-items:center;gap:3px;height:25px;padding:0 6px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--txt-2);font:inherit;font-size:10px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s}',
+            '.mp-chip:hover{background:var(--surface-3);border-color:var(--line-2)}',
+            '.mp-chip.on{background:linear-gradient(180deg,#4a95f7,#2e6fd2);border-color:#74b0ff;color:#fff;box-shadow:0 2px 8px rgba(60,140,255,.35)}',
+            '.mp-chip i{font-style:normal;font-weight:600;font-size:9.5px;opacity:.72}',
+            '.mp-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;padding:2px 2px 4px;max-height:42vh;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}',
+            '.mp-grid::-webkit-scrollbar{width:6px}',
+            '.mp-grid::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:3px}',
+            '.mp-card{position:relative;display:flex;flex-direction:column;align-items:center;gap:1px;min-width:0;padding:6px 3px 7px;border-radius:10px;border:1px solid rgba(120,160,220,.16);background:linear-gradient(180deg,#182338,#121b2c);color:inherit;font:inherit;cursor:pointer;text-align:center;transition:border-color .15s,transform .15s,box-shadow .15s}',
+            '.mp-card:hover{border-color:rgba(110,170,255,.55);transform:translateY(-1px)}',
+            '.mp-card.hot:not(.sel){border-color:rgba(240,180,95,.42)}',
+            '.mp-card.done{opacity:.72}',
+            '.mp-card.done:hover,.mp-card.done.sel{opacity:1}',
+            '.mp-card.sel{border-color:#5b9bf5;box-shadow:0 0 0 1px rgba(91,155,245,.55),0 4px 12px rgba(30,90,190,.35);background:linear-gradient(180deg,#1d2c47,#141f33)}',
+            '.mp-tile{position:relative;display:flex;align-items:center;justify-content:center;width:100%;height:54px}',
+            '.mp-art{max-width:52px;max-height:52px;object-fit:contain;image-rendering:pixelated;filter:drop-shadow(0 3px 4px rgba(0,0,0,.45))}',
+            '.mp-tile .mp-orb,.mp-det-ico .mp-orb{position:absolute;left:1px;top:1px;width:18px;height:18px;border-radius:50%;background:linear-gradient(180deg,#2b3d5c,#16233a);border:1px solid rgba(140,180,240,.35);display:flex;align-items:center;justify-content:center;overflow:hidden;z-index:2}',
+            '.mp-orb img{width:14px;height:14px;object-fit:contain;image-rendering:pixelated}',
+            '.mp-tag{font-size:8.5px;line-height:1.5;padding:0 4px;border-radius:5px;font-weight:700;white-space:nowrap;flex:none}',
+            '.mp-tile .mp-tag{position:absolute;right:1px;top:1px}',
+            '.mp-tag.got{background:rgba(79,213,152,.18);color:#6ee7b0;border:1px solid rgba(79,213,152,.4)}',
+            '.mp-tag.no{background:rgba(255,255,255,.06);color:#9fb0c9;border:1px solid rgba(146,170,212,.2)}',
+            '.mp-name{max-width:100%;font-size:10.5px;font-weight:600;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+            '.mp-st{max-width:100%;font-size:9px;line-height:1.4;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}',
+            '.mp-st.ok{color:#6ee7b0}',
+            '.mp-st.warn{color:#ff9d9d}',
+            '.mp-st.sh{color:#ffd166}',
+            '.mp-st.next{color:#8fc4ff}',
+            '.mp-st.mut{color:var(--faint)}',
+            '.mp-st.inl{flex:none;max-width:none;font-size:9.5px}',
+            '.mp-det{display:block;margin:8px 0 2px;padding:8px;border-radius:10px;border:1px solid rgba(120,160,220,.22);background:linear-gradient(180deg,#172338,#101927)}',
+            '.mp-det-row{display:flex;align-items:center;gap:8px}',
+            '.mp-det-ico{position:relative;flex:none;width:44px;height:44px;border-radius:9px;background:radial-gradient(circle at 50% 40%,#263b5f,#101a2b);display:flex;align-items:center;justify-content:center;overflow:hidden}',
+            '.mp-dart{max-width:40px;max-height:40px;object-fit:contain;image-rendering:pixelated;filter:drop-shadow(0 2px 3px rgba(0,0,0,.45))}',
+            '.mp-det-ico .mp-orb{width:16px;height:16px}',
+            '.mp-det-ico .mp-orb img{width:12px;height:12px}',
+            '.mp-det-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}',
+            '.mp-det-name{display:flex;align-items:center;gap:4px;min-width:0;font-size:12px;font-weight:700;color:var(--txt);white-space:nowrap;overflow:hidden}',
+            '.mp-det-sub{font-size:10px;line-height:1.45;color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}',
+            '.mp-det-row2{display:flex;align-items:center;gap:6px;margin-top:7px;padding-top:7px;border-top:1px dashed rgba(146,170,212,.14)}',
+            '.mp-det-lbl{flex:none;font-size:10px;color:var(--muted)}',
+            '.mp-det-row2 .pjsel{flex:1;min-width:0;max-width:none;height:28px}',
+            '.mp-det-empty{display:flex;align-items:center;justify-content:center;padding:10px;font-size:10.5px;color:var(--faint)}',
             '.pgo{flex:none;height:24px;padding:0 8px;border-radius:var(--r-xs);border:1px solid var(--accent-line);background:var(--accent-soft);color:#bfdcff;font:11px/1 inherit;font-family:inherit;cursor:pointer;white-space:nowrap}',
             '.pgo:hover{background:rgba(91,155,245,.28);color:#fff}',
-            '.pact{display:inline-flex;align-items:center;gap:4px;flex:none;margin-left:auto}',
+            '.mp-det .pgo{height:28px;padding:0 11px;border-radius:8px;border-color:#6aaaff;background:linear-gradient(180deg,#4a95f7,#2e6fd2);color:#fff;font-size:11px;font-weight:700}',
+            '.mp-det .pgo:hover{filter:brightness(1.08)}',
+            '.pact{display:inline-flex;align-items:center;gap:4px;flex:none}',
             '.pact .pgo{margin-left:0}',
             '.pjsel{max-width:112px;height:24px;padding:0 4px;border-radius:var(--r-xs);border:1px solid var(--line-2);background:#0a121f;color:#cfe0ff;font:10.5px/1.4 inherit;outline:none}',
-            '.pred-msg{display:none;margin:0 0 6px;padding:6px 8px;border-radius:var(--r-sm);background:var(--ok-soft);color:var(--ok);font-size:11px;line-height:1.5}',
-            '.pred-msg.show{display:block}',
-            '.pred-msg.warn{background:var(--warn-soft);color:#f2c88b}',
-            '.pbadge{font-size:9.5px;line-height:1.4;padding:1px 4px;border-radius:4px;font-weight:700}',
-            '.pbadge.pg{background:#2c3c59;color:#cfe0ff}',
-            '.pbadge.ps{background:#5a4318;color:#ffd98a}',
-            '.pbadge.pn{background:rgba(255,255,255,.06);color:var(--faint)}',
             '.pdrop{font-size:10px;line-height:1.4;padding:1px 5px;border-radius:4px;background:var(--accent-soft);color:#a9c9f8;border:1px solid rgba(91,155,245,.28);white-space:nowrap;font-variant-numeric:tabular-nums}',
+            '.mp-tile .pdrop{position:absolute;left:1px;bottom:1px;z-index:1;font-size:8px;line-height:1.5;padding:0 3px;border-radius:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis}',
             '.pdrop.mod{background:var(--warn-soft);color:var(--warn);border-color:var(--warn-line)}',
             '.pred-empty{padding:12px 2px;color:var(--muted);font-size:11.5px}',
             '.pred-warn{margin:8px 0 0;padding:6px 8px;border-radius:var(--r-sm);background:var(--warn-soft);color:#f2c88b;font-size:10.5px;line-height:1.5}',
@@ -16874,32 +16941,35 @@
             var t = e && e.target;
             if (!t) return;
             if (closestMatch(t, 'pjsel')) return; // 点下拉框本身不触发跳转
-            var sec = closestMatch(t, 'pred-sec');
-            if (sec) {
-                var gk = sec.getAttribute ? sec.getAttribute('data-gfold') : '';
-                if (gk && Object.prototype.hasOwnProperty.call(PRED_FOLD, gk)) {
-                    PRED_FOLD[gk] = !(PRED_FOLD[gk] !== false);
-                    saveState();
-                    applyPredGroupFold(gk);
+            var chip = closestMatch(t, 'mp-chip');
+            if (chip) {
+                var f = chip.getAttribute ? (chip.getAttribute('data-mpfilter') || 'all') : 'all';
+                if (f !== PRED_FILTER) {
+                    PRED_FILTER = f;
+                    renderPrediction();
                 }
                 return;
             }
             var btn = closestMatch(t, 'pgo');
-            var pk = null;
             if (btn) {
-                pk = btn.getAttribute('data-pk');
-            } else {
-                var row = closestMatch(t, 'prow');
-                if (!row) return;
-                pk = row.getAttribute('data-pk');
+                var bpk = btn.getAttribute('data-pk');
+                if (bpk) predJump(bpk);
+                return;
             }
-            if (!pk) return;
-            var tgts = PRED_TGTS[pk];
-            if (!tgts || !tgts.length) return;
-            var idx = PRED_SEL[pk] != null ? PRED_SEL[pk] : 0;
-            if (!(idx >= 0 && idx < tgts.length)) idx = 0;
-            var tg = tgts[idx];
-            jumpChapter(tg.region, tg.chapter, tg.label);
+            var card = closestMatch(t, 'mp-card');
+            if (card) {
+                var cpk = card.getAttribute('data-pk');
+                if (cpk && PRED_ROWS[cpk] && PRED_PICK !== cpk) {
+                    PRED_PICK = cpk;
+                    renderPrediction();
+                }
+            }
+        });
+        ui.predList.addEventListener('dblclick', function (e) {
+            var card = closestMatch(e && e.target, 'mp-card');
+            if (!card) return;
+            var pk = card.getAttribute('data-pk');
+            if (pk) predJump(pk);
         });
         ui.predList.addEventListener('change', function (e) {
             var sel = closestMatch(e && e.target, 'pjsel');
