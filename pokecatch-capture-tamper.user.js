@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.7.9
+// @version      2.8.0
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -641,7 +641,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.7.9';
+    var SCRIPT_VERSION = '2.8.0';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -11169,17 +11169,31 @@
         if (!opts.keepDetect) predDetectStop();
         if (!opts.keepPending) predBattlePending = null;
         var hasAct = !!(actions && actions.length);
+        var mainActs = [], closeAct = null;
+        if (hasAct) {
+            actions.forEach(function (a) {
+                if (a && a.close) { if (!closeAct) closeAct = a; }
+                else if (a) mainActs.push(a);
+            });
+        }
         el.textContent = '';
         el.innerHTML = '';
-        el.className = 'pred-msg' + (text || hasAct ? ' show' : '') + (warn ? ' warn' : '') + (hasAct ? ' pred-choice' : '');
+        el.className = 'pred-msg' + (text || hasAct ? ' show' : '') + (warn ? ' warn' : '') + (hasAct ? ' pred-choice' : '') + (closeAct ? ' has-close' : '');
         if (hasAct) {
-            var html = '<div class="pred-msg-txt">' + hEsc(text || '') + '</div><div class="pred-msg-acts">';
-            actions.forEach(function (a) {
-                html += '<button type="button" class="pred-act' + (a.primary ? ' primary' : '') + (a.close ? ' close' : '') +
-                    '" data-pm-act="' + hEsc(a.act) + '"' + (a.close ? ' aria-label="关闭"' : '') +
-                    ' title="' + hEsc(a.title || '') + '">' + hEsc(a.label) + '</button>';
-            });
-            html += '</div>';
+            var html = '';
+            if (closeAct) {
+                html += '<button type="button" class="pred-act close" data-pm-act="' + hEsc(closeAct.act) +
+                    '" aria-label="关闭" title="' + hEsc(closeAct.title || '关闭') + '">' + hEsc(closeAct.label || '×') + '</button>';
+            }
+            html += '<div class="pred-msg-txt">' + hEsc(text || '') + '</div>';
+            if (mainActs.length) {
+                html += '<div class="pred-msg-acts">';
+                mainActs.forEach(function (a) {
+                    html += '<button type="button" class="pred-act' + (a.primary ? ' primary' : '') +
+                        '" data-pm-act="' + hEsc(a.act) + '" title="' + hEsc(a.title || '') + '">' + hEsc(a.label) + '</button>';
+                });
+                html += '</div>';
+            }
             var notes = [];
             if (note) notes = Array.isArray(note) ? note : [note];
             notes.forEach(function (ln) {
@@ -15436,8 +15450,9 @@
             '.pred-box.folded .fold-h .fold-arrow{transform:rotate(-90deg)}',
             '.pred-box.folded .fold-body{display:none}',
             '.fold-body{border-top:1px solid var(--line);padding:2px 8px 4px}',
-            '.pred-msg{display:none;margin:8px 2px 6px;padding:8px 9px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--txt-2);font-size:11px;line-height:1.5}',
+            '.pred-msg{position:relative;display:none;margin:8px 2px 6px;padding:8px 9px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--txt-2);font-size:11px;line-height:1.5}',
             '.pred-msg.show{display:block}',
+            '.pred-msg.has-close{padding-right:30px}',
             '.pred-msg.warn{border-color:rgba(240,180,95,.42);background:rgba(240,180,95,.10);color:#f2c88b}',
             '.pred-msg-txt{font-weight:600}',
             '.pred-msg-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}',
@@ -15445,8 +15460,8 @@
             '.pred-act:hover{background:var(--surface-3);border-color:var(--accent-line)}',
             '.pred-act.primary{border-color:#6aaaff;background:linear-gradient(180deg,#4a95f7,#2e6fd2);color:#fff}',
             '.pred-act.primary:hover{filter:brightness(1.08)}',
-            '.pred-act.close{flex:0 0 auto;align-self:center;width:22px;height:22px;padding:0;border-radius:6px;font-size:15px;line-height:1;color:var(--txt-2)}',
-            '.pred-act.close:hover{color:var(--txt)}',
+            '.pred-act.close{position:absolute;top:6px;right:6px;width:20px;height:20px;padding:0;border-radius:5px;font-size:13px;line-height:1;color:var(--muted);background:rgba(255,255,255,.04)}',
+            '.pred-act.close:hover{color:var(--txt);background:var(--surface-3);border-color:var(--accent-line)}',
             '.pred-msg-note{margin-top:5px;font-size:10px;line-height:1.45;color:var(--muted)}',
             '.pred-msg-note + .pred-msg-note{margin-top:2px}',
             '.pred-list{margin:0 -4px;padding:0 4px 2px}',
