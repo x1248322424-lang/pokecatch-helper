@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.7.7
+// @version      2.7.8
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -641,7 +641,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.7.7';
+    var SCRIPT_VERSION = '2.7.8';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -657,7 +657,8 @@
     var predMsgTimer = null;
     var jumpTimer = null;
     var jumpSeq = 0;         // 章节定位/进入序号：新的跳转会取消旧的轮询
-    var predBattlePending = null; // 战斗中跳转待选目标：{ region, chapter, label, title }
+    var predBattlePending = null; // 战斗中跳转待选目标：{ region, chapter, label, title, ctx }
+    var predDetect = null;        // 跳转后地点 / 天气检测：{ job, timer, startedAt, sig, done }
     var farmPatch = null;      // Adventure.step 包装：{ adv, orig }
     var farmCount = 0;         // 启用后已触发的目标野生遭遇次数（仅本次页面）
     var farmHealCount = 0;     // 启用后自动治疗次数（仅本次页面）
@@ -6689,7 +6690,7 @@
         audinite: "差不多娃娃", aerodactylite: "化石翼龙", steelixite: "大钢蛇",
         sablenite: "勾魂眼"
       };
-      var WEATHER_CN = { night: "夜晚", day: "白天", rain: "下雨", storm: "暴风雨", sun: "晴天", fog: "雾", snow: "雪", blizzard: "暴风雪", gale: "强风" };
+      var WEATHER_CN = { night: "夜晚", day: "白天", rain: "下雨", storm: "暴风雨", sun: "晴天", fog: "雾", snow: "雪", blizzard: "暴风雪", gale: "强风", sand: "沙暴", ash: "火山灰", breeze: "微风" };
       var PLACE_CN = {
         "Forêt de Jade": "常磐森林", "Route 1": "1号道路", "Route 2": "2号道路",
         "Route 3": "3号道路", "Route 9": "9号道路", "Route 12-13": "12/13号道路",
@@ -11004,7 +11005,7 @@
                 label: NAMES[e.key] || e.key, cond: cond,
                 owned: o, unit: '场', next: (o.g && o.s) ? null : nextBoss(e, save),
                 region: e.reg || null, chapter: ch != null ? ch : null,
-                bossKey: e.key, when: e.when
+                bossKey: e.key, when: e.when, places: e.at.slice()
             });
         });
         DROPS.forEach(function (e) {
@@ -11039,6 +11040,9 @@
                 });
             }
             var isAny = !e.at && alts.length > 0;
+            var places = [];
+            alts.forEach(function (a) { if (a && a.raw && places.indexOf(a.raw) < 0) places.push(a.raw); });
+            if (e.at && e.at.length) e.at.forEach(function (x) { if (x && places.indexOf(x) < 0) places.push(x); });
             var cond = (e.when ? (WEATHER_CN[e.when] || e.when) + '，' : '') +
                 (isAny ? '任意地点，' + alts.map(function (a) { return a.label; }).join('、')
                        : (alts.length ? alts.map(function (a) { return a.label; }).join('、') : '任意地点'));
@@ -11048,7 +11052,7 @@
                 groups[1].rows.push({
                     key: gkey, anywhere: isAny,
                     label: keys.map(function (k) { return NAMES[k] || k; }).join('/'),
-                    cond: cond, owned: o, unit: '场', when: e.when, alts: alts,
+                    cond: cond, owned: o, unit: '场', when: e.when, alts: alts, places: places,
                     multiGem: true, gemSuffix: gemSuffix,
                     next: nv,
                     region: loc.region, chapter: loc.chapter
@@ -11058,7 +11062,7 @@
             groups[1].rows.push({
                 key: gkey, anywhere: isAny,
                 label: keys.map(function (k) { return NAMES[k] || k; }).join('/'),
-                cond: cond, owned: o, unit: '场', when: e.when, alts: alts,
+                cond: cond, owned: o, unit: '场', when: e.when, alts: alts, places: places,
                 next: (o.g && o.s) ? null : nextWild(e, save),
                 region: loc.region, chapter: loc.chapter
             });
@@ -11074,7 +11078,7 @@
                 label: NAMES[e.gem] || e.gem, cond: cond, owned: o, unit: '次',
                 next: (o.g && o.s) ? null : nextSpot(e, save),
                 region: loc.region, chapter: loc.chapter,
-                when: e.when, wxKey: e.at, team: e.team
+                when: e.when, wxKey: e.at, places: [e.at], team: e.team
             });
         });
         var geoNext = {};
@@ -11146,11 +11150,24 @@
         return (save && save.adv) || null;
     }
 
-    function setPredMsg(text, warn, actions, note) {
-        if (!ui || !ui.predMsg) return;
-        var el = ui.predMsg;
+    function predMsgClear() {
         if (predMsgTimer) { clearTimeout(predMsgTimer); predMsgTimer = null; }
         predBattlePending = null;
+        predDetectStop();
+        if (ui && ui.predMsg) {
+            ui.predMsg.className = 'pred-msg';
+            ui.predMsg.textContent = '';
+            ui.predMsg.innerHTML = '';
+        }
+    }
+
+    function setPredMsg(text, warn, actions, note, opts) {
+        if (!ui || !ui.predMsg) return;
+        opts = opts || {};
+        var el = ui.predMsg;
+        if (predMsgTimer) { clearTimeout(predMsgTimer); predMsgTimer = null; }
+        if (!opts.keepDetect) predDetectStop();
+        if (!opts.keepPending) predBattlePending = null;
         var hasAct = !!(actions && actions.length);
         el.textContent = '';
         el.innerHTML = '';
@@ -11158,26 +11175,33 @@
         if (hasAct) {
             var html = '<div class="pred-msg-txt">' + hEsc(text || '') + '</div><div class="pred-msg-acts">';
             actions.forEach(function (a) {
-                html += '<button type="button" class="pred-act' + (a.primary ? ' primary' : '') +
+                html += '<button type="button" class="pred-act' + (a.primary ? ' primary' : '') + (a.close ? ' close' : '') +
                     '" data-pm-act="' + hEsc(a.act) + '" title="' + hEsc(a.title || '') + '">' + hEsc(a.label) + '</button>';
             });
             html += '</div>';
-            if (note) html += '<div class="pred-msg-note">' + hEsc(note) + '</div>';
+            var notes = [];
+            if (note) notes = Array.isArray(note) ? note : [note];
+            notes.forEach(function (ln) {
+                if (ln) html += '<div class="pred-msg-note">' + hEsc(ln) + '</div>';
+            });
             el.innerHTML = html;
         } else {
             el.textContent = text || '';
         }
         if (text || hasAct) {
-            var ttl = hasAct ? 20000 : 9000;
-            predMsgTimer = setTimeout(function () {
-                predMsgTimer = null;
-                if (ui && ui.predMsg) {
-                    ui.predMsg.className = 'pred-msg';
-                    ui.predMsg.textContent = '';
-                    ui.predMsg.innerHTML = '';
-                }
-                predBattlePending = null;
-            }, ttl);
+            var ttl = opts.ttl != null ? opts.ttl : (hasAct ? 20000 : 9000);
+            if (ttl > 0) {
+                predMsgTimer = setTimeout(function () {
+                    predMsgTimer = null;
+                    predBattlePending = null;
+                    if (!opts.keepDetect) predDetectStop();
+                    if (ui && ui.predMsg) {
+                        ui.predMsg.className = 'pred-msg';
+                        ui.predMsg.textContent = '';
+                        ui.predMsg.innerHTML = '';
+                    }
+                }, ttl);
+            }
         }
     }
 
@@ -11193,19 +11217,19 @@
     // 一个预测条目可能对应多个地点 / 章节，去重后作为跳转目标
     function rowTargets(r) {
         var out = [], seen = {};
-        function add(region, chapter, label) {
+        function add(region, chapter, label, raw) {
             if (chapter == null || chapter === '') return;
             var ch = Number(chapter);
             if (!isFinite(ch) || ch < 0 || seen[ch]) return;
             seen[ch] = 1;
-            out.push({ region: region || null, chapter: ch, label: label || '' });
+            out.push({ region: region || null, chapter: ch, label: label || '', raw: raw || null });
         }
         if (r.alts && r.alts.length) {
             r.alts.forEach(function (a) {
-                if (a) add(a.region, a.chapter, a.label);
+                if (a) add(a.region, a.chapter, a.label, a.raw || null);
             });
         }
-        if (!out.length && r.chapter != null) add(r.region, r.chapter, '');
+        if (!out.length && r.chapter != null) add(r.region, r.chapter, '', r.raw || r.wxKey || null);
         return out;
     }
 
@@ -11229,32 +11253,35 @@
         return '';
     }
 
-    function predAskBattleJump(region, ch, label) {
+    function predAskBattleJump(region, ch, label, ctx) {
         var title = predChapterTitle(ch, label);
         setPredMsg('战斗进行中，当前战斗尚未结束，请选择下一步：', true, [
             { act: 'entry', label: '跳转到进度界面对应地点', title: '保留当前战斗，只打开进度地图并定位到该地点入口', primary: false },
-            { act: 'enter', label: '直接前往地点内', title: '结束当前战斗并直接进入该地点（目标为当前章节时返回当前战斗）', primary: true }
+            { act: 'enter', label: '直接前往地点内', title: '结束当前战斗并直接进入该地点（目标为当前章节时返回当前战斗）', primary: true },
+            { act: 'close', label: '关闭', title: '关闭提示并取消本次跳转（不结束当前战斗、不改变状态）', close: true }
         ], '目标：' + title + '。「跳转到进度界面对应地点」仅定位进度地图入口；「直接前往地点内」会结束当前战斗并进入目标地点。');
         predBattlePending = {
             region: region || null,
             chapter: ch,
             label: label || '',
-            title: title
+            title: title,
+            ctx: ctx || null
         };
     }
 
     function predBattleChoice(act) {
+        if (act === 'close') return predMsgClear();
         var job = predBattlePending;
         if (!job || !act) return;
         predBattlePending = null;
         var err = predRecheckTarget(job);
         if (err) return setPredMsg(err, true);
-        if (act === 'entry') return predOpenEntry(job.region, job.chapter, job.label);
+        if (act === 'entry') return predOpenEntry(job.region, job.chapter, job.label, job.ctx);
         if (act === 'enter') return predEnterChapter(job);
     }
 
     // 选项一 / 普通跳转：打开进度地图并定位到对应章节入口（不改动当前战斗）
-    function predOpenEntry(region, ch, label) {
+    function predOpenEntry(region, ch, label, ctx) {
         var reg = region || chapterRegion(ch);
         var title = predChapterTitle(ch, label);
 
@@ -11309,7 +11336,8 @@
             }
             if (row) {
                 try { row.click(); } catch (e) { /* ignore */ }
-                return setPredMsg('已打开地图并定位到 ' + title + '，点右侧详情里的进入按钮即可出发');
+                return predDetectBegin(predMakeJob(region, ch, label, ctx, 'entry',
+                    '已打开地图并定位到 ' + title + '，点右侧详情里的进入按钮即可出发'));
             }
             if (tries < 12) { jumpTimer = setTimeout(step, 150); return; }
             setPredMsg('地图已打开，但没有找到 ' + title, true);
@@ -11332,7 +11360,7 @@
         jumpSeq++;
         if (!advScr || typeof advScr.goChapter !== 'function') {
             // 当前游戏包未暴露冒险跳转接口时退回进度地图定位，避免直接改状态出错
-            predOpenEntry(job.region, ch, job.label);
+            predOpenEntry(job.region, ch, job.label, job.ctx);
             return;
         }
         var entered = false, viaMap = false;
@@ -11354,16 +11382,18 @@
             } catch (eR) { /* ignore */ }
         }
         var adv2 = gameAdv();
+        var actText;
         if (sameBattle && adv2 && adv2.battle && Number(adv2.chapter) === ch) {
-            setPredMsg('已返回 ' + title + '，当前战斗继续进行');
+            actText = '已返回 ' + title + '，当前战斗继续进行';
         } else if (hadBattle) {
-            setPredMsg('已结束当前战斗，直接进入 ' + title);
+            actText = '已结束当前战斗，直接进入 ' + title;
         } else {
-            setPredMsg('已直接进入 ' + title);
+            actText = '已直接进入 ' + title;
         }
+        predDetectBegin(predMakeJob(reg, ch, job.label || '', job.ctx, 'enter', actText));
     }
 
-    function jumpChapter(region, chapter, label) {
+    function jumpChapter(region, chapter, label, ctx) {
         if (!sealMod) return setPredMsg('游戏模块尚未就绪，稍后再试', true);
         var ch = Number(chapter);
         if (!isFinite(ch) || ch < 0) return setPredMsg('该条目没有对应的章节', true);
@@ -11382,8 +11412,256 @@
                 return setPredMsg('活动 / 团战界面中，先退出再跳转', true);
             }
         } catch (e) { /* ignore */ }
-        if (adv && adv.battle) return predAskBattleJump(region, ch, label);
-        predOpenEntry(region, ch, label);
+        if (adv && adv.battle) return predAskBattleJump(region, ch, label, ctx);
+        predOpenEntry(region, ch, label, ctx);
+    }
+
+    // ===== 跳转后地点 / 天气检测（可关闭） =====
+    // 触发：打开进度地图定位入口（选项一 / 普通跳转）或进入地点（选项二 / 普通进入）后立即检测；
+    // 地点不一致时每 800ms 轮询（最多 5 分钟），直到进入目标地点、被新提示替换或用户点「关闭」。
+    // 地点匹配：adv.chapter 必须等于目标章节；若当前节点名可读取且条目有地点列表，还要求节点名命中列表。
+    // 天气不匹配：给出最近一个可用时段（今天/明天/后天 HH:00–HH:00（天气））。
+    function predPad2(n) { return (n < 10 ? '0' : '') + n; }
+    function predPlacePlain(raw) {
+        var s = String(raw == null ? '' : raw).trim();
+        var i = s.indexOf(':');
+        return i > 0 ? s.slice(i + 1) : s;
+    }
+    function predPlaceDisplay(raw) {
+        var p = predPlacePlain(raw);
+        if (!p) return '';
+        if (PLACE_CN[p]) return PLACE_CN[p];
+        var m = /^Route (.+)$/.exec(p);
+        return m ? (m[1] + '号道路') : p;
+    }
+    function predPlaceNorm(s) {
+        var t = String(s == null ? '' : s).trim().toLowerCase();
+        var i = t.indexOf(':');
+        if (i > 0) t = t.slice(i + 1);
+        try { t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { /* ignore */ }
+        return t.replace(/\s+/g, ' ');
+    }
+    function predWxKey(raw) {
+        if (!raw) return null;
+        var s = String(raw);
+        if (WX_PLACES[s]) return s;
+        var i = s.indexOf(':');
+        if (i > 0) {
+            var rg = s.slice(0, i), nm = s.slice(i + 1);
+            if (WX_PLACES[rg + ':' + nm]) return rg + ':' + nm;
+            if (WX_PLACES[nm]) return nm;
+        }
+        return null;
+    }
+    function predMakeJob(region, ch, label, ctx, action, actionText) {
+        var c = ctx || {};
+        return {
+            region: region || chapterRegion(ch),
+            chapter: Number(ch),
+            label: label || '',
+            title: predChapterTitle(ch, label),
+            ctx: c,
+            action: action || 'entry',
+            actionText: actionText || '',
+            when: c.when || '',
+            places: c.places ? c.places.slice() : [],
+            raw: c.raw || null,
+            pk: c.pk || null
+        };
+    }
+    function predDetectStop() {
+        if (predDetect && predDetect.timer) { clearTimeout(predDetect.timer); predDetect.timer = null; }
+        predDetect = null;
+    }
+    function predDetectLocation(job) {
+        var adv = gameAdv();
+        var out = {
+            chapter: null, chapterName: '', nodeName: '', desc: '', matched: false,
+            reason: '', node: null, nodeUsable: false
+        };
+        var chRaw = adv && adv.chapter != null ? Number(adv.chapter) : NaN;
+        if (!adv || !isFinite(chRaw)) {
+            out.desc = '未检测到章节（进度地图 / 主界面）';
+            out.reason = '未检测到章节状态';
+            return out;
+        }
+        out.chapter = chRaw;
+        var meta = chapterMeta(chRaw);
+        out.chapterName = meta && meta.name ? meta.name : '';
+        var node = null;
+        try {
+            if (Array.isArray(adv.nodes) && adv.node != null && adv.nodes[adv.node] && typeof adv.nodes[adv.node] === 'object') {
+                node = adv.nodes[adv.node];
+            }
+        } catch (eN) { node = null; }
+        out.node = node;
+        if (node && typeof node.name === 'string') out.nodeName = node.name;
+        out.desc = '章节 #' + chRaw + (out.chapterName ? '（' + out.chapterName + '）' : '') + (out.nodeName ? ' · ' + out.nodeName : '');
+
+        var targetCh = Number(job && job.chapter);
+        var places = (job && job.places) ? job.places : [];
+        var names = places.map(predPlaceNorm);
+        if (isFinite(targetCh) && chRaw !== targetCh) {
+            out.reason = '章节不一致';
+            return out;
+        }
+        if (out.nodeName && names.length) {
+            var nn = predPlaceNorm(out.nodeName);
+            if (names.indexOf(nn) < 0) {
+                out.reason = '章节相同，但当前节点不在目标地点';
+                return out;
+            }
+        }
+        out.matched = true;
+        out.nodeUsable = !!node;
+        return out;
+    }
+    function predWxDayLabel(ms, nowMs) {
+        var a = new Date(ms), b = new Date(nowMs);
+        var da = new Date(a.getFullYear(), a.getMonth(), a.getDate()).getTime();
+        var db = new Date(b.getFullYear(), b.getMonth(), b.getDate()).getTime();
+        var diff = Math.round((da - db) / 86400000);
+        if (diff === 0) return '今天';
+        if (diff === 1) return '明天';
+        if (diff === 2) return '后天';
+        return (a.getMonth() + 1) + '月' + a.getDate() + '日';
+    }
+    function predWxPoint(atMs, endMs, key, nowMs) {
+        var a = new Date(atMs);
+        var t = predWxDayLabel(atMs, nowMs) + ' ' + predPad2(a.getHours()) + ':00';
+        if (endMs && endMs > atMs + SLOT_MS) {
+            var e = new Date(endMs);
+            var sameDay = e.getFullYear() === a.getFullYear() && e.getMonth() === a.getMonth() && e.getDate() === a.getDate();
+            if (!sameDay && e.getHours() === 0) t += '–24:00';
+            else t += '–' + (sameDay ? '' : '次日 ') + predPad2(e.getHours()) + ':00';
+        }
+        return t + '（' + (WEATHER_CN[key] || key) + '）';
+    }
+    function predDetectWeather(job, det) {
+        var when = job && job.when ? String(job.when) : '';
+        if (!when) return { ok: true, warn: false, type: 'none', text: '无天气 / 时段要求' };
+        var nowMs = Date.now();
+        var d = new Date(nowMs);
+        var hh = predPad2(d.getHours()) + ':' + predPad2(d.getMinutes());
+        if (when === 'day' || when === 'night') {
+            var isDay = d.getHours() >= 8 && d.getHours() < 20;
+            var cur = isDay ? 'day' : 'night';
+            var curLabel = isDay ? '白天' : '夜晚';
+            var reqLabel = when === 'day' ? '白天' : '夜晚';
+            if (cur === when) return { ok: true, warn: false, type: 'daynight', text: '当前 ' + curLabel + '（' + hh + '），符合要求' };
+            var at = new Date(nowMs);
+            at.setHours(when === 'day' ? 8 : 20, 0, 0, 0);
+            if (at.getTime() <= nowMs) at.setDate(at.getDate() + 1);
+            var pt = predWxDayLabel(at.getTime(), nowMs) + ' ' + predPad2(at.getHours()) + ':00（' + reqLabel + '）';
+            return { ok: false, warn: true, type: 'daynight', text: '当前 ' + curLabel + '（' + hh + '），需要 ' + reqLabel + ' · 最近可用：' + pt };
+        }
+        var reqWx = WEATHER_CN[when] || when;
+        var places = job && job.places ? job.places : [];
+        var placeRaw = null;
+        if (det && det.matched && det.nodeName) {
+            var nn = predPlaceNorm(det.nodeName);
+            for (var i = 0; i < places.length; i++) {
+                if (predPlaceNorm(predPlacePlain(places[i])) === nn) { placeRaw = places[i]; break; }
+            }
+        }
+        if (!placeRaw && job && job.raw) placeRaw = job.raw;
+        if (!placeRaw && places.length) placeRaw = places[0];
+        var key = predWxKey(placeRaw);
+        var wxMod = null;
+        try { wxMod = sealMod && sealMod.WEATHER ? sealMod.WEATHER : null; } catch (eW) { wxMod = null; }
+        var node = det && det.matched && det.nodeUsable ? det.node : null;
+        var curKey = null, hasCur = false;
+        if (node && wxMod && typeof wxMod.current === 'function') {
+            try { curKey = wxMod.current(node); hasCur = (curKey !== undefined); } catch (eC) { hasCur = false; }
+        }
+        if (!hasCur) { curKey = key ? wxAt(key, slotNow()) : null; hasCur = !!key; }
+        var curLabel = curKey ? (WEATHER_CN[curKey] || curKey) : '无天气';
+        if (!hasCur) return { ok: false, warn: true, type: 'weather', text: '需要 ' + reqWx + ' · 缺少该地点的天气数据' };
+        if (curKey === when) return { ok: true, warn: false, type: 'weather', text: '当前 ' + reqWx + '，符合要求' };
+        var next = null;
+        if (node && wxMod && typeof wxMod.hours === 'function') {
+            try {
+                var arr = wxMod.hours(node, 72);
+                if (Array.isArray(arr)) {
+                    for (var j = 0; j < arr.length; j++) {
+                        if (arr[j] && arr[j].key === when && Number(arr[j].at) > nowMs) {
+                            var a0 = Number(arr[j].at), k = j + 1;
+                            while (k < arr.length && arr[k] && arr[k].key === when) k++;
+                            var e0 = (k < arr.length && arr[k] && Number(arr[k].at)) ? Number(arr[k].at) : a0 + SLOT_MS;
+                            next = { at: a0, end: e0 };
+                            break;
+                        }
+                    }
+                }
+            } catch (eH) { next = null; }
+        }
+        if (!next && key) {
+            var s0 = slotNow();
+            for (var s = s0 + 1; s <= s0 + 72; s++) {
+                if (wxAt(key, s) === when) {
+                    var e1 = s + 1;
+                    while (e1 < s + 12 && wxAt(key, e1) === when) e1++;
+                    next = { at: s * SLOT_MS, end: e1 * SLOT_MS };
+                    break;
+                }
+            }
+        }
+        var tail = next ? ('最近可用：' + predWxPoint(next.at, next.end, when, nowMs)) : ('未来 72 小时内无 ' + reqWx);
+        return { ok: false, warn: true, type: 'weather', text: '当前 ' + curLabel + '，需要 ' + reqWx + ' · ' + tail };
+    }
+    function predDetectRender(job, det, wx) {
+        var title = job.title || predChapterTitle(job.chapter, job.label);
+        var placesTxt = '';
+        if (job.places && job.places.length) {
+            var seen = {};
+            job.places.forEach(function (p) {
+                var t = predPlaceDisplay(p);
+                if (t && !seen[t]) { seen[t] = 1; placesTxt += (placesTxt ? ' / ' : '') + t; }
+            });
+        }
+        var head, warn;
+        if (det.matched) {
+            head = '已到达目标地点：' + title + (det.nodeName ? ' · ' + det.nodeName : '');
+            warn = !!(wx && !wx.ok);
+        } else {
+            head = '当前地点与目标地点不一致';
+            warn = true;
+        }
+        var lines = [];
+        if (job.actionText) lines.push(job.actionText);
+        lines.push('目标地点：' + title + (placesTxt ? ' · ' + placesTxt : ''));
+        lines.push(det.matched
+            ? ('地点检测：已匹配目标地点（当前 ' + det.desc + '）')
+            : ('地点检测：当前 ' + det.desc + '，与目标地点不一致' + (det.reason ? '（' + det.reason + '）' : '')));
+        lines.push('天气检测：' + (wx ? wx.text : '无天气 / 时段要求'));
+        setPredMsg(head, warn, [
+            { act: 'close', label: '关闭', title: '关闭提示并停止本次地点 / 天气检测', close: true }
+        ], lines, { keepDetect: true, ttl: 0 });
+    }
+    var PRED_DETECT_POLL = 800;
+    var PRED_DETECT_MAX = 5 * 60 * 1000;
+    function predDetectTick(force) {
+        var st = predDetect;
+        if (!st) return;
+        st.timer = null;
+        var job = st.job;
+        var det = predDetectLocation(job);
+        var wx = predDetectWeather(job, det);
+        var sig = [det.matched, det.desc, det.reason, wx.text, job.actionText].join('|');
+        if (force || sig !== st.sig) {
+            st.sig = sig;
+            predDetectRender(job, det, wx);
+        }
+        if (det.matched || Date.now() - st.startedAt >= PRED_DETECT_MAX) {
+            st.done = true;
+            return;
+        }
+        st.timer = setTimeout(function () { predDetectTick(false); }, PRED_DETECT_POLL);
+    }
+    function predDetectBegin(job) {
+        predDetectStop();
+        predDetect = { job: job, timer: null, startedAt: Date.now(), sig: '', done: false };
+        predDetectTick(true);
     }
 
     function rowIsHot(r) {
@@ -11605,7 +11883,23 @@
         var idx = PRED_SEL[pk] != null ? PRED_SEL[pk] : 0;
         if (!(idx >= 0 && idx < tgts.length)) idx = 0;
         var tg = tgts[idx];
-        jumpChapter(tg.region, tg.chapter, tg.label);
+        var rec = PRED_ROWS[pk];
+        var r = rec && rec.r ? rec.r : {};
+        var places = [];
+        function addPlace(x) { if (x && places.indexOf(x) < 0) places.push(x); }
+        if (r.alts && r.alts.length) r.alts.forEach(function (a) { if (a) addPlace(a.raw); });
+        addPlace(r.wxKey);
+        if (r.rawAt && r.rawAt.length) r.rawAt.forEach(addPlace);
+        if (r.places && r.places.length) r.places.forEach(addPlace);
+        var ctx = {
+            pk: pk,
+            raw: tg.raw || null,
+            when: r.when || '',
+            places: places,
+            name: r.label || '',
+            bossKey: r.bossKey || null
+        };
+        jumpChapter(tg.region, tg.chapter, tg.label, ctx);
     }
 
     // 主折叠：Mega 石预测整体展开 / 收起
@@ -11705,6 +11999,18 @@
             if (newGrid && scroll > 0) newGrid.scrollTop = scroll;
         } catch (e) { /* ignore */ }
     }
+
+    // 调试 / 测试钩子：天气读取与检测状态
+    try {
+        var predDbgHost = (typeof window !== 'undefined' && window) ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+        if (predDbgHost) {
+            predDbgHost.__pcPred = {
+                wxAt: wxAt,
+                slotNow: slotNow,
+                detect: function () { return predDetect ? { chapter: predDetect.job.chapter, done: !!predDetect.done } : null; }
+            };
+        }
+    } catch (ePredDbg) { /* ignore */ }
 
     // ---------------------------------------------------------------- 交易页：重复高亮（闪光 / 普通）
     // 在交易页（交换板 / 我的报价 / 选择交出或想要的宝可梦弹窗 / 右侧详情抽屉 / 交易确认弹窗）里，
@@ -15138,7 +15444,10 @@
             '.pred-act:hover{background:var(--surface-3);border-color:var(--accent-line)}',
             '.pred-act.primary{border-color:#6aaaff;background:linear-gradient(180deg,#4a95f7,#2e6fd2);color:#fff}',
             '.pred-act.primary:hover{filter:brightness(1.08)}',
+            '.pred-act.close{flex:0 0 auto;padding:0 12px;color:var(--txt-2)}',
+            '.pred-act.close:hover{color:var(--txt)}',
             '.pred-msg-note{margin-top:5px;font-size:10px;line-height:1.45;color:var(--muted)}',
+            '.pred-msg-note + .pred-msg-note{margin-top:2px}',
             '.pred-list{margin:0 -4px;padding:0 4px 2px}',
             '.mp-head{display:flex;align-items:center;gap:6px;margin:8px 2px 7px;min-height:20px}',
             '.mp-title{flex:1;min-width:0;display:flex;align-items:center;gap:5px;font-size:13px;font-weight:700;color:#cfe0ff;letter-spacing:.2px}',
@@ -17112,7 +17421,9 @@
                 }
                 if (!btn) return;
                 var act = btn.getAttribute ? btn.getAttribute('data-pm-act') : '';
-                if (act) predBattleChoice(act);
+                if (!act) return;
+                if (act === 'close') { predMsgClear(); return; }
+                predBattleChoice(act);
             });
         }
         ui.predList.addEventListener('change', function (e) {
