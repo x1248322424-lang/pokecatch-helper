@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.7
+// @version      2.8.8
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -646,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.7';
+    var SCRIPT_VERSION = '2.8.8';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -8878,7 +8878,92 @@
             rate = Math.max(pr, base);
         }
         if (egg && egg.bx) rate *= (+P.SHINY_BERRY_MULT > 0 ? +P.SHINY_BERRY_MULT : 2);
+        // 2026-12 线上包：蛋带 sd（闪光百变怪辅助倍率）时同样计入（Game.eggRate 已包含，这里兜底）
+        if (egg && egg.sd && +egg.sd > 1) rate *= +egg.sd;
         return Math.min(1, rate);
+    }
+    // 2026-12 线上包：孵蛋「辅助宝可梦」系统新增闪光加成 —— 闪光百变怪放在辅助位（sup）时，
+    // 新产出的蛋会带 sd = 游戏 SUPPORTS.eggs.v[辅助等级]（如 1.05 ~ 1.3），
+    // 蛋闪阈值 dc(n) = 基础/亲代 × 神秘果 × (n.sd || 1)。这里自动识别该辅助效果及其触发状态：
+    //   ditto = 寄养屋有百变怪 / inSupport = 百变怪在辅助位 / shiny = 该百变怪是闪光 /
+    //   mult = 当前蛋闪倍率 / on = 闪光 && mult > 1（即新蛋会获得 sd 加成）
+    // 倍率优先读游戏导出 Game.support('eggs')（与开蛋判定同一函数 cl('eggs')），
+    // 读不到时按 CONFIG.PENSION.SUPPORTS.eggs.v 与百变怪等级（rank + lift 辅助加成）复算。
+    function hatchShinySupport() {
+        var res = { ditto: false, inSupport: false, shiny: false, on: false, mult: 1, lv: -1, source: '' };
+        var g = hatchGame();
+        var p = hatchPension();
+        var P = hatchPensionCfg() || {};
+        var S = P.SUPPORTS || {};
+        var v = (S.eggs && Array.isArray(S.eggs.v)) ? S.eggs.v : null;
+        var dittoId = 132;
+        try { if (g && g.DITTO != null && isFinite(+g.DITTO)) dittoId = +g.DITTO; } catch (e0) { /* ignore */ }
+        var mons = p && Array.isArray(p.mons) ? p.mons : [];
+        var dEntry = null, dm = null;
+        for (var i = 0; i < mons.length; i++) {
+            var it = mons[i];
+            if (!it) continue;
+            var mon = it.mon ? it.mon : it;
+            if (!mon || +mon.id !== dittoId) continue;
+            res.ditto = true;
+            // 游戏 $r() = mons.filter(n => n.sup)：只有放在辅助位的百变怪才会触发
+            if (it.sup) { res.inSupport = true; dEntry = it; dm = mon; break; }
+        }
+        if (!dEntry) return res;
+        res.shiny = !!dm.shiny;
+        var mult = 0;
+        if (g && typeof g.support === 'function') {
+            try {
+                var sv = +g.support('eggs');
+                if (sv > 1 && isFinite(sv)) { mult = sv; res.source = 'game'; }
+            } catch (e1) { /* ignore */ }
+        }
+        var lv = -1;
+        if (!(mult > 1)) {
+            var rankMax = 5;
+            try {
+                var C0 = (sealMod && sealMod.CONFIG) || null;
+                if (C0 && C0.UNDERGROUND && isFinite(+C0.UNDERGROUND.RANK_MAX)) rankMax = +C0.UNDERGROUND.RANK_MAX;
+                else if (C0 && isFinite(+C0.RANK_MAX)) rankMax = +C0.RANK_MAX;
+            } catch (e2) { /* ignore */ }
+            lv = Math.min(rankMax, Math.max(0, Math.floor(+dm.rank || 0)));
+            try {
+                if (g && typeof g.supportRank === 'function') {
+                    var rk = +g.supportRank(dm);
+                    if (isFinite(rk) && rk >= 0) lv = Math.floor(rk);
+                }
+            } catch (e3) { /* ignore */ }
+            // lift（辅助加成类）相邻时 +v：游戏 Fl() 对 eggs 只在百变怪闪光时兼容
+            try {
+                if (S.lift && Array.isArray(S.lift.mons) && res.shiny) {
+                    var liftFound = false;
+                    for (var j = 0; j < mons.length; j++) {
+                        var le = mons[j];
+                        if (!le || !le.sup) continue;
+                        var lm = le.mon ? le.mon : le;
+                        if (!lm) continue;
+                        if (lm.uid && dm.uid && lm.uid === dm.uid) continue;
+                        if (S.lift.mons.indexOf(+lm.id) >= 0) { liftFound = true; break; }
+                    }
+                    if (liftFound) lv += (+S.lift.v || 1);
+                }
+            } catch (e4) { /* ignore */ }
+            res.lv = lv;
+            if (v && v.length) {
+                if (lv < 0) lv = 0;
+                if (lv >= v.length) lv = v.length - 1;
+                var mv = +v[lv];
+                if (mv > 1 && isFinite(mv)) { mult = mv; res.source = 'cfg'; }
+            }
+        }
+        res.mult = mult > 1 ? mult : 1;
+        res.on = !!(res.shiny && res.mult > 1);
+        return res;
+    }
+    function hatchMultText(m) {
+        var n = +m;
+        if (!(n > 0) || !isFinite(n)) return '1';
+        return String(Math.round(n * 1000) / 1000);
     }
     function hatchPctText(rate) {
         if (!(rate > 0)) return '0%';
@@ -8990,10 +9075,11 @@
         var sp = hatchSpikyCfg();
         var res = {
             id: egg && egg.id != null ? +egg.id : 0,
-            shiny: false, confirmed: false, source: 'none', roll: null, rate: 0, spiky: false
+            shiny: false, confirmed: false, source: 'none', roll: null, rate: 0, spiky: false, sd: 1
         };
         if (!egg) return res;
         res.rate = hatchEggRate(egg);
+        res.sd = (egg.sd && +egg.sd > 1) ? +egg.sd : 1;
         res.spiky = res.id === sp.form;
         if (Object.prototype.hasOwnProperty.call(egg, 'shiny')) {
             res.shiny = !!egg.shiny;
@@ -9029,7 +9115,7 @@
     function hatchPredictNext(save, count) {
         var g = hatchGame();
         var p = hatchPension();
-        var res = { ok: false, reason: '', eggs: [], laid: 0, waitMs: -1, full: false, bx: 0 };
+        var res = { ok: false, reason: '', eggs: [], laid: 0, waitMs: -1, full: false, bx: 0, shinySup: null };
         if (!g || typeof g.pension !== 'function') { res.reason = '等待游戏加载'; return res; }
         if (!p) { res.reason = '寄养屋尚未初始化'; return res; }
         var ditto = false;
@@ -9054,6 +9140,7 @@
         var goal = (+p.eggGoal > 0) ? +p.eggGoal : (parents.length ? eggMs : 0);
         res.waitMs = goal > 0 ? Math.max(0, goal - (+p.egg || 0)) : -1;
         res.bx = Math.max(0, Math.floor(+p.bx || 0));
+        res.shinySup = hatchShinySupport();
         if (!ditto) { res.reason = '寄养屋里没有百变怪（需要百变怪 + 可产蛋的宝可梦才会产蛋）'; return res; }
         if (!parents.length) { res.reason = '寄养屋里没有可产蛋的宝可梦（百变怪本身不产蛋）'; return res; }
         var n = Math.max(1, Math.floor(+count || 1));
@@ -9084,12 +9171,14 @@
                 id: eggId, reg: par.reg, sp: par.shiny ? 2 : 0,
                 bx: i < res.bx ? 1 : 0, k: k
             };
+            // 2026-12 线上包：闪光百变怪辅助生效时，新蛋带 sd 倍率（游戏 dc() 会乘以 sd）
+            if (res.shinySup && res.shinySup.on) fakeEgg.sd = res.shinySup.mult;
             var rate = hatchEggRate(fakeEgg);
             var roll = hatchFixedRoll('egg', k, 0, save);
             res.eggs.push({
                 k: k, parentId: +par.id, parentName: hatchMonName(+par.id),
                 baseId: baseId, id: eggId, spiky: spiky, rollSpiky: rollSpiky,
-                shiny: roll < rate, roll: roll, rate: rate
+                shiny: roll < rate, roll: roll, rate: rate, sd: fakeEgg.sd || 0
             });
         }
         res.ok = true;
@@ -9128,6 +9217,7 @@
                 var line = '· ' + hatchEggSpeciesName(pred.id) + ' #' + pred.id + ' · ' + eta + ' · ' + hatchShinyBrief(pred);
                 if (pred.spiky) line += ' · 刺刺耳皮卡丘★';
                 else if (+egg.id === sp.egg) line += ' · 普通皮丘（非刺刺耳）';
+                if (pred.sd > 1) line += ' · 含百变怪辅助 ×' + hatchMultText(pred.sd);
                 out.push(line);
             }
             out.push('小计：预测蛋闪 ' + shinyN + ' 枚 · 刺刺耳皮卡丘 ' + spikyN + ' 枚（阈值按蛋率 ' +
@@ -9141,6 +9231,8 @@
             var waitTxt = next.waitMs >= 0 ? ('约 ' + hatchFmtMs(next.waitMs) + '后') : '';
             if (next.full) out.push('⚠ 孵化器已满，需先孵出/腾出空位才会产蛋');
             if (next.bx > 0) out.push('神秘果加成：接下来 ' + next.bx + ' 颗蛋蛋闪率 ×' + ((hatchPensionCfg() || {}).SHINY_BERRY_MULT || 2));
+            if (next.shinySup && next.shinySup.on) out.push('闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchMultText(next.shinySup.mult) + '（已计入下方阈值）');
+            else if (next.shinySup && next.shinySup.inSupport) out.push('闪光百变怪辅助：未生效（辅助位百变怪不是闪光，无蛋闪加成）');
             for (var j = 0; j < next.eggs.length; j++) {
                 var ne = next.eggs[j];
                 var flash = (ne.shiny ? '蛋闪★' : '非闪') + '（roll ' + hatchRollText(ne.roll) +
@@ -9233,6 +9325,7 @@
                 '<div class="ht-name">' + hatchEscHtml(hatchEggSpeciesName(pred.id)) + '<span class="ht-id">#' + pred.id + '</span></div>' +
                 '<div class="ht-sub">' +
                 (sideTxt ? '<span class="ht-tag' + (pred.spiky ? ' gold' : '') + '">' + hatchEscHtml(sideTxt) + '</span>' : '') +
+                (pred.sd > 1 ? '<span class="ht-tag">辅助 ×' + hatchEscHtml(hatchMultText(pred.sd)) + '</span>' : '') +
                 '<span class="ht-roll">' + hatchEscHtml(detail) + '</span>' +
                 '</div></div>' +
                 '<div class="ht-egg-art"><img class="ht-ico" src="' + hatchEscHtml(hatchEggSprite(pred.id)) + '" alt=""></div>' +
@@ -9262,6 +9355,11 @@
             if (next.bx > 0) {
                 out.push('<div class="ht-note">神秘果加成：接下来 ' + next.bx + ' 颗蛋闪率 ×' +
                     ((hatchPensionCfg() || {}).SHINY_BERRY_MULT || 2) + '</div>');
+            }
+            if (next.shinySup && next.shinySup.on) {
+                out.push('<div class="ht-note">闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchEscHtml(hatchMultText(next.shinySup.mult)) + '（已计入预测阈值）</div>');
+            } else if (next.shinySup && next.shinySup.inSupport) {
+                out.push('<div class="ht-note">闪光百变怪辅助：未生效（辅助位百变怪非闪光）</div>');
             }
             var nrows = [];
             var nextPct = 0, hasNextWait = !!(next.waitMs >= 0);
