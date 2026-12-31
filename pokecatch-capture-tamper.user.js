@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.7.4
+// @version      2.7.5
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -639,7 +639,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.7.4';
+    var SCRIPT_VERSION = '2.7.5';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -14908,7 +14908,6 @@
             '.status.ok{color:#a8e9c6;border-color:var(--ok-line);background:var(--ok-soft)}',
             '.status.warn{color:#f2c88b;border-color:var(--warn-line);background:var(--warn-soft)}',
             '.diag{display:none}',
-            '.hero{display:flex;align-items:center;justify-content:flex-end;height:30px;padding:0 10px;margin:0 0 8px;border-radius:var(--r-sm);border:1px solid var(--line);background:linear-gradient(100deg,var(--accent-soft),rgba(255,255,255,.01) 72%);overflow:hidden}',
             '.badge{display:inline-flex;align-items:center;font-size:10px;font-weight:600;padding:2px 7px;border-radius:999px;background:var(--accent-soft);color:#a9c9f8;border:1px solid var(--accent-line);white-space:nowrap;flex:none}',
             '.badge.live{background:var(--ok-soft);color:var(--ok);border-color:var(--ok-line)}',
             '.card{padding:2px 10px;margin-bottom:8px;border-radius:var(--r-md);border:1px solid var(--line);background:var(--surface)}',
@@ -15205,7 +15204,6 @@
             '.s3-pane.active{display:block}',
             '.cat.active img,.tab.active img,.tab3.active img{opacity:1}',
             '.tab3 img{width:12px;height:12px;object-fit:contain;image-rendering:pixelated;flex:none;opacity:.7}',
-            '.hero-img{width:28px;height:28px;object-fit:contain;image-rendering:pixelated;flex:none;opacity:.92;filter:drop-shadow(0 1px 3px rgba(0,0,0,.45))}',
             '.upd-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:26px;padding:0 10px;border-radius:var(--r-sm);border:1px solid var(--accent-line);background:linear-gradient(180deg,rgba(91,155,245,.28),rgba(91,155,245,.12));color:#eaf3ff;font:inherit;font-size:11px;font-weight:700;line-height:1;white-space:nowrap;flex:none;cursor:pointer;transition:background .15s,border-color .15s,box-shadow .15s,opacity .15s}',
             '.upd-btn:hover{background:rgba(91,155,245,.32);border-color:#7db2ff;box-shadow:0 0 0 2px rgba(91,155,245,.16)}',
             '.upd-btn:active{transform:translateY(1px)}',
@@ -15281,16 +15279,13 @@
     ].join('');
 
     // ---- 游戏内嵌入口：面板宿主挂进游戏 #app，顶栏「在线信息」左侧放游戏风格的打开按钮 ----
-    var recEntry = { btn: null, dot: null, style: null, mo: null, timer: 0, onResize: null };
+    var recEntry = { btn: null, style: null, mo: null, timer: 0, onResize: null };
     var REC_ENTRY_CSS = [
-        '#pc-tb-open{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:var(--control-h,38px);padding:0 12px 0 10px;box-sizing:border-box;border:2px solid var(--line,rgba(146,170,212,.32));border-radius:999px;background:transparent;color:var(--text,#e8eff9);font:inherit;font-size:var(--fs-caption,12px);font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:border-color .15s,background .15s,transform .1s;-webkit-tap-highlight-color:transparent}',
+        '#pc-tb-open{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:var(--control-h,38px);padding:0 12px 0 10px;box-sizing:border-box;border:2px solid var(--line,rgba(146,170,212,.32));border-radius:999px;background:transparent;color:var(--text,#e8eff9);font:inherit;font-size:var(--fs-caption,12px);font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:border-color .15s,background .15s,transform .1s;-webkit-tap-highlight-color:transparent}',
         '#pc-tb-open:hover{border-color:var(--line-hover,rgba(146,170,212,.6));background:var(--panel-2,rgba(146,170,212,.1))}',
         '#pc-tb-open:active{transform:scale(.97)}',
         '#pc-tb-open.open{border-color:var(--accent,var(--red,#e35d5d));background:var(--panel-2,rgba(146,170,212,.1))}',
         '#pc-tb-open img{width:22px;height:22px;object-fit:contain;image-rendering:pixelated;display:block;flex:none}',
-        '#pc-tb-open .pc-tb-dot{position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:50%;background:var(--muted,#8b93a7);box-shadow:0 0 0 2px var(--bg,#0a111c);pointer-events:none}',
-        '#pc-tb-open .pc-tb-dot.on{background:var(--green,#4fd598)}',
-        '#pc-tb-open .pc-tb-dot.off{background:var(--danger,#ef7d7d)}',
         '#pc-tb-open .l{display:inline-block;line-height:1}',
         '@media (max-width:720px){#pc-tb-open{width:var(--control-h,38px);padding:0}#pc-tb-open .l{display:none}}'
     ].join('');
@@ -15381,7 +15376,7 @@
             btn.title = 'PokeCatch 助手 v' + SCRIPT_VERSION + '（点击打开 / 收起助手面板）';
             btn.setAttribute('aria-label', '打开 PokeCatch 助手面板');
             btn.setAttribute('aria-expanded', panelOpen ? 'true' : 'false');
-            btn.innerHTML = '<img src="' + ASSET_BASE + 'items/poke-ball.png" alt=""><span class="l">助手</span><i class="pc-tb-dot" aria-hidden="true"></i>';
+            btn.innerHTML = '<img src="' + ASSET_BASE + 'items/poke-ball.png" alt=""><span class="l">助手</span>';
             btn.addEventListener('click', function (e) {
                 if (e && e.stopPropagation) e.stopPropagation();
                 recEntryToggle();
@@ -15399,7 +15394,6 @@
             try { acts.appendChild(btn); } catch (e6) { return false; }
         }
         recEntry.btn = btn;
-        recEntry.dot = btn.querySelector ? btn.querySelector('.pc-tb-dot') : null;
         if (panelOpen && btn.classList) btn.classList.add('open');
         return true;
     }
@@ -15497,7 +15491,6 @@
             return '<img class="' + cls + '" src="' + ASSET_BASE + path + '" alt="">';
         };
         var secIco = function (path) { return decoImg('sec-ico', path); };
-        var heroImg = function (path) { return decoImg('hero-img', path); };
         root.innerHTML = [
             '<style>',
             REC_PANEL_CSS,
@@ -15541,7 +15534,6 @@
             '    <div class="diag" id="diag"></div>',
             // ---------------- 捕捉页
             '    <div class="pane active" id="paneCap">',
-            '      <div class="hero">' + heroImg('pokemon/150.png') + '</div>',
             '      <div class="swrow" id="swrowCap">',
             '        <span class="lab">启用捕捉修改</span>',
             '        <label class="sw" title="捕捉开关"><input type="checkbox" id="capOn"><span class="sl"></span></label>',
@@ -15572,7 +15564,6 @@
             '    </div>',
             // ---------------- 经验页
             '    <div class="pane" id="paneXp">',
-            '      <div class="hero">' + heroImg('items/rare-candy.png') + '</div>',
             '      <div class="swrow" id="swrowXp">',
             '        <span class="lab">启用经验修改</span>',
             '        <label class="sw" title="经验开关"><input type="checkbox" id="xpOn"><span class="sl"></span></label>',
@@ -15592,7 +15583,6 @@
             '    </div>',
             // ---------------- 遭遇页（三级：当前地点 / 异色 / 按宝可梦 / 按地点）
             '    <div class="pane" id="paneEnc">',
-            '      <div class="hero">' + heroImg('pokemon/25.png') + '</div>',
             '      <div class="swrow" id="swrowEnc">',
             '        <span class="lab">启用遭遇权重修改</span>',
             '        <label class="sw" title="遭遇开关"><input type="checkbox" id="encOn"><span class="sl"></span></label>',
@@ -15660,7 +15650,6 @@
             '    </div>',
             // ---------------- 掉落页（三级：预测 / 掉率 / 章节 Boss / 地下通道）
             '    <div class="pane" id="paneDrop">',
-            '      <div class="hero">' + heroImg('ui/mega-symbol.png') + '</div>',
             '      <div class="swrow" id="swrowDrop">',
             '        <span class="lab">启用掉落修改</span>',
             '        <label class="sw" title="掉落开关"><input type="checkbox" id="dropOn"><span class="sl"></span></label>',
@@ -15734,7 +15723,6 @@
             '    </div>',
             // ---------------- 定点循环页
             '    <div class="pane" id="paneFarm">',
-            '      <div class="hero">' + heroImg('pokemon/475.png') + '</div>',
             '      <div class="swrow" id="swrowFarm">',
             '        <span class="lab">启用定点循环刷野生</span>',
             '        <label class="sw" title="定点循环开关"><input type="checkbox" id="farmOn"><span class="sl"></span></label>',
@@ -15771,7 +15759,6 @@
             '    </div>',
             // ---------------- 口味页
             '    <div class="pane" id="paneTaste">',
-            '      <div class="hero">' + heroImg('items/mystery-candy.png') + '</div>',
             '      <div class="swrow" id="swrowTaste">',
             '        <span class="lab">固定为想要的口味</span>',
             '        <label class="sw" title="口味固定开关"><input type="checkbox" id="tasteOn"><span class="sl"></span></label>',
@@ -15806,7 +15793,6 @@
             '    </div>',
             // ---------------- 游戏城页（三级：老虎机 / 弹珠台 / 推币机）
             '    <div class="pane" id="paneCasino">',
-            '      <div class="hero">' + heroImg('ui/underground/geode-rare.png') + '</div>',
             '      <div class="sub3-tabs active" id="sub3Casino" data-pane="casino">',
             '        <button type="button" class="tab3 active" data-s3="slot">' + secIco('items/poke-ball.png') + '老虎机</button>',
             '        <button type="button" class="tab3" data-s3="pachi">' + secIco('ui/sparkle.svg') + '弹珠台</button>',
@@ -15871,7 +15857,6 @@
             '    </div>',
             // ---------------- 孵蛋页
             '    <div class="pane" id="paneHatch">',
-            '      <div class="hero">' + heroImg('items/mystery-egg.png') + '</div>',
             '      <div class="ht-ctrl">',
             '        <div class="swrow" id="swrowHatch">',
             '          <span class="lab">自动孵蛋</span>',
@@ -17827,7 +17812,6 @@
         if (ui.swrowEnc) ui.swrowEnc.classList.toggle('dis', !state.encOn);
         if (ui.swrowShiny) ui.swrowShiny.classList.toggle('dis', !state.shinyOn);
         var anyOn = state.capOn || state.xpOn || state.dropOn || state.encOn || state.shinyOn || state.farmOn || state.tasteOn || state.tasteBoostOn || state.hatchOn || state.slotOn || state.pachiFillOn || state.pushOn;
-        if (recEntry.dot) recEntry.dot.className = 'pc-tb-dot ' + (!cfg ? '' : anyOn ? 'on' : 'off');
 
         if (cfg) {
             if (anyOn) {
