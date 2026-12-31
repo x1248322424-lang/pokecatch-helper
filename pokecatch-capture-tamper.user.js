@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.7.6
+// @version      2.7.7
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -106,7 +106,9 @@
      * [章节跳转] 点击预测条目 / 「前往章节」：
      *   sealMod.Screens.map.open(region, chapter) 打开地图并选中该章节，再点章节行展开详情；
      *   失败时退回页内按钮：在冒险页点击 #chapter-btn 打开地图后选择区域与章节行。
-     *   活动 / 团战 / 区域等进行中时不跳转（与「观星」一致）。
+     *   活动 / 团战 / 区域等进行中时不跳转（与「观星」一致）；战斗中点击跳转时先弹出两个选项：
+     *   「跳转到进度界面对应地点」（仅打开进度地图并定位到章节入口）与「直接前往地点内」
+     *   （先经进度地图切屏，再调用官方 Screens.adventure.goChapter 结束当前战斗并进入目标章节）。
      *
      * [定点循环刷野生]（Adventure 模块，模块对象本身未被冻结）：
      *   章节由 Da(chapter) 构建：adv.nodes = [...野生/训练家/道馆/回复/赠送/…节点]，adv.node 为当前下标；
@@ -639,7 +641,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.7.6';
+    var SCRIPT_VERSION = '2.7.7';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -654,6 +656,8 @@
     var PRED_ROWS = {};      // Mega 石渲染缓存：pk -> { r, gk, tgts }
     var predMsgTimer = null;
     var jumpTimer = null;
+    var jumpSeq = 0;         // 章节定位/进入序号：新的跳转会取消旧的轮询
+    var predBattlePending = null; // 战斗中跳转待选目标：{ region, chapter, label, title }
     var farmPatch = null;      // Adventure.step 包装：{ adv, orig }
     var farmCount = 0;         // 启用后已触发的目标野生遭遇次数（仅本次页面）
     var farmHealCount = 0;     // 启用后自动治疗次数（仅本次页面）
@@ -11142,18 +11146,38 @@
         return (save && save.adv) || null;
     }
 
-    function setPredMsg(text, warn) {
+    function setPredMsg(text, warn, actions, note) {
         if (!ui || !ui.predMsg) return;
-        ui.predMsg.textContent = text || '';
-        ui.predMsg.className = 'pred-msg' + (text ? ' show' : '') + (warn ? ' warn' : '');
+        var el = ui.predMsg;
         if (predMsgTimer) { clearTimeout(predMsgTimer); predMsgTimer = null; }
-        if (text) {
+        predBattlePending = null;
+        var hasAct = !!(actions && actions.length);
+        el.textContent = '';
+        el.innerHTML = '';
+        el.className = 'pred-msg' + (text || hasAct ? ' show' : '') + (warn ? ' warn' : '') + (hasAct ? ' pred-choice' : '');
+        if (hasAct) {
+            var html = '<div class="pred-msg-txt">' + hEsc(text || '') + '</div><div class="pred-msg-acts">';
+            actions.forEach(function (a) {
+                html += '<button type="button" class="pred-act' + (a.primary ? ' primary' : '') +
+                    '" data-pm-act="' + hEsc(a.act) + '" title="' + hEsc(a.title || '') + '">' + hEsc(a.label) + '</button>';
+            });
+            html += '</div>';
+            if (note) html += '<div class="pred-msg-note">' + hEsc(note) + '</div>';
+            el.innerHTML = html;
+        } else {
+            el.textContent = text || '';
+        }
+        if (text || hasAct) {
+            var ttl = hasAct ? 20000 : 9000;
             predMsgTimer = setTimeout(function () {
+                predMsgTimer = null;
                 if (ui && ui.predMsg) {
                     ui.predMsg.className = 'pred-msg';
                     ui.predMsg.textContent = '';
+                    ui.predMsg.innerHTML = '';
                 }
-            }, 9000);
+                predBattlePending = null;
+            }, ttl);
         }
     }
 
@@ -11185,33 +11209,61 @@
         return out;
     }
 
-    function jumpChapter(region, chapter, label) {
-        if (!sealMod) return setPredMsg('游戏模块尚未就绪，稍后再试', true);
-        var ch = Number(chapter);
-        if (!isFinite(ch) || ch < 0) return setPredMsg('该条目没有对应的章节', true);
+    function predChapterTitle(ch, label) {
+        var meta = chapterMeta(ch);
+        return '章节 #' + ch + (meta && meta.name ? '（' + meta.name + '）' : '') + (label ? ' · ' + label : '');
+    }
 
+    function predRecheckTarget(job) {
+        if (!sealMod) return '游戏模块尚未就绪，稍后再试';
         var adv = gameAdv();
         if (adv) {
-            if (adv.event || adv.zone || adv.tower || adv.league) {
-                return setPredMsg('活动 / 团战 / 区域进行中，先退出再跳转', true);
-            }
-            if (adv.battle) return setPredMsg('战斗进行中，先结束当前战斗再跳转', true);
-            if (typeof adv.unlocked === 'number' && ch > adv.unlocked) {
-                return setPredMsg('章节 #' + ch + ' 尚未解锁（当前解锁到 #' + adv.unlocked + '）', true);
+            if (adv.event || adv.zone || adv.tower || adv.league) return '活动 / 团战 / 区域进行中，先退出再跳转';
+            if (typeof adv.unlocked === 'number' && job.chapter > adv.unlocked) {
+                return '章节 #' + job.chapter + ' 尚未解锁（当前解锁到 #' + adv.unlocked + '）';
             }
         }
         try {
-            if (document.querySelector('#screen-raid.active')) {
-                return setPredMsg('活动 / 团战界面中，先退出再跳转', true);
-            }
+            if (document.querySelector('#screen-raid.active')) return '活动 / 团战界面中，先退出再跳转';
         } catch (e) { /* ignore */ }
+        return '';
+    }
+
+    function predAskBattleJump(region, ch, label) {
+        var title = predChapterTitle(ch, label);
+        setPredMsg('战斗进行中，当前战斗尚未结束，请选择下一步：', true, [
+            { act: 'entry', label: '跳转到进度界面对应地点', title: '保留当前战斗，只打开进度地图并定位到该地点入口', primary: false },
+            { act: 'enter', label: '直接前往地点内', title: '结束当前战斗并直接进入该地点（目标为当前章节时返回当前战斗）', primary: true }
+        ], '目标：' + title + '。「跳转到进度界面对应地点」仅定位进度地图入口；「直接前往地点内」会结束当前战斗并进入目标地点。');
+        predBattlePending = {
+            region: region || null,
+            chapter: ch,
+            label: label || '',
+            title: title
+        };
+    }
+
+    function predBattleChoice(act) {
+        var job = predBattlePending;
+        if (!job || !act) return;
+        predBattlePending = null;
+        var err = predRecheckTarget(job);
+        if (err) return setPredMsg(err, true);
+        if (act === 'entry') return predOpenEntry(job.region, job.chapter, job.label);
+        if (act === 'enter') return predEnterChapter(job);
+    }
+
+    // 选项一 / 普通跳转：打开进度地图并定位到对应章节入口（不改动当前战斗）
+    function predOpenEntry(region, ch, label) {
         var reg = region || chapterRegion(ch);
-        var meta = chapterMeta(ch);
-        var title = '章节 #' + ch + (meta.name ? '（' + meta.name + '）' : '') + (label ? ' · ' + label : '');
+        var title = predChapterTitle(ch, label);
 
         function mapEl() {
             try { return document.querySelector('#screen-map.active'); } catch (e) { return null; }
         }
+
+        if (jumpTimer) { clearTimeout(jumpTimer); jumpTimer = null; }
+        var mySeq = ++jumpSeq;
 
         var opened = false;
         try {
@@ -11237,9 +11289,9 @@
             } catch (e) { /* ignore */ }
         }
 
-        if (jumpTimer) { clearTimeout(jumpTimer); jumpTimer = null; }
         var tries = 0;
         function step() {
+            if (mySeq !== jumpSeq) return;
             tries++;
             var m = mapEl();
             if (!m) {
@@ -11263,6 +11315,75 @@
             setPredMsg('地图已打开，但没有找到 ' + title, true);
         }
         step();
+    }
+
+    // 选项二：直接进入目标地点内
+    // 先切到进度地图界面（离开/暂停战斗界面），再调用官方 Screens.adventure.goChapter：
+    // 章节不同时游戏内部会走 Gs() 清理当前战斗、重建章节并保存；章节相同且战斗未结束时只返回当前战斗，不重置章节。
+    function predEnterChapter(job) {
+        var ch = job.chapter;
+        var reg = job.region || chapterRegion(ch);
+        var title = job.title || predChapterTitle(ch, job.label);
+        var adv = gameAdv();
+        var hadBattle = !!(adv && adv.battle);
+        var sameBattle = !!(hadBattle && Number(adv.chapter) === ch);
+        var advScr = sealMod && sealMod.Screens && sealMod.Screens.adventure;
+        if (jumpTimer) { clearTimeout(jumpTimer); jumpTimer = null; }
+        jumpSeq++;
+        if (!advScr || typeof advScr.goChapter !== 'function') {
+            // 当前游戏包未暴露冒险跳转接口时退回进度地图定位，避免直接改状态出错
+            predOpenEntry(job.region, ch, job.label);
+            return;
+        }
+        var entered = false, viaMap = false;
+        try {
+            try {
+                var mapScr = sealMod.Screens.map;
+                if (mapScr && typeof mapScr.open === 'function') {
+                    mapScr.open(reg, ch);
+                    viaMap = true;
+                }
+            } catch (eMap) { viaMap = false; }
+            advScr.goChapter(ch);
+            entered = true;
+        } catch (e) { entered = false; }
+        if (!entered) return setPredMsg('直接进入失败，请打开进度地图手动进入', true);
+        if (!viaMap) {
+            try {
+                if (typeof advScr.render === 'function' && document.querySelector('#screen-adventure.active')) advScr.render();
+            } catch (eR) { /* ignore */ }
+        }
+        var adv2 = gameAdv();
+        if (sameBattle && adv2 && adv2.battle && Number(adv2.chapter) === ch) {
+            setPredMsg('已返回 ' + title + '，当前战斗继续进行');
+        } else if (hadBattle) {
+            setPredMsg('已结束当前战斗，直接进入 ' + title);
+        } else {
+            setPredMsg('已直接进入 ' + title);
+        }
+    }
+
+    function jumpChapter(region, chapter, label) {
+        if (!sealMod) return setPredMsg('游戏模块尚未就绪，稍后再试', true);
+        var ch = Number(chapter);
+        if (!isFinite(ch) || ch < 0) return setPredMsg('该条目没有对应的章节', true);
+
+        var adv = gameAdv();
+        if (adv) {
+            if (adv.event || adv.zone || adv.tower || adv.league) {
+                return setPredMsg('活动 / 团战 / 区域进行中，先退出再跳转', true);
+            }
+            if (typeof adv.unlocked === 'number' && ch > adv.unlocked) {
+                return setPredMsg('章节 #' + ch + ' 尚未解锁（当前解锁到 #' + adv.unlocked + '）', true);
+            }
+        }
+        try {
+            if (document.querySelector('#screen-raid.active')) {
+                return setPredMsg('活动 / 团战界面中，先退出再跳转', true);
+            }
+        } catch (e) { /* ignore */ }
+        if (adv && adv.battle) return predAskBattleJump(region, ch, label);
+        predOpenEntry(region, ch, label);
     }
 
     function rowIsHot(r) {
@@ -15008,6 +15129,16 @@
             '.pred-box.folded .fold-h .fold-arrow{transform:rotate(-90deg)}',
             '.pred-box.folded .fold-body{display:none}',
             '.fold-body{border-top:1px solid var(--line);padding:2px 8px 4px}',
+            '.pred-msg{display:none;margin:8px 2px 6px;padding:8px 9px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--txt-2);font-size:11px;line-height:1.5}',
+            '.pred-msg.show{display:block}',
+            '.pred-msg.warn{border-color:rgba(240,180,95,.42);background:rgba(240,180,95,.10);color:#f2c88b}',
+            '.pred-msg-txt{font-weight:600}',
+            '.pred-msg-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}',
+            '.pred-act{flex:1 1 140px;min-width:0;height:28px;padding:0 9px;border-radius:7px;border:1px solid var(--line-2);background:rgba(255,255,255,.04);color:var(--txt);font:inherit;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,filter .15s}',
+            '.pred-act:hover{background:var(--surface-3);border-color:var(--accent-line)}',
+            '.pred-act.primary{border-color:#6aaaff;background:linear-gradient(180deg,#4a95f7,#2e6fd2);color:#fff}',
+            '.pred-act.primary:hover{filter:brightness(1.08)}',
+            '.pred-msg-note{margin-top:5px;font-size:10px;line-height:1.45;color:var(--muted)}',
             '.pred-list{margin:0 -4px;padding:0 4px 2px}',
             '.mp-head{display:flex;align-items:center;gap:6px;margin:8px 2px 7px;min-height:20px}',
             '.mp-title{flex:1;min-width:0;display:flex;align-items:center;gap:5px;font-size:13px;font-weight:700;color:#cfe0ff;letter-spacing:.2px}',
@@ -16971,6 +17102,19 @@
             var pk = card.getAttribute('data-pk');
             if (pk) predJump(pk);
         });
+        if (ui.predMsg) {
+            ui.predMsg.addEventListener('click', function (e) {
+                var t = e && e.target;
+                var btn = null;
+                try { btn = t && typeof t.closest === 'function' ? t.closest('[data-pm-act]') : null; } catch (eC) { btn = null; }
+                if (!btn && t && typeof t.getAttribute === 'function') {
+                    try { if (t.getAttribute('data-pm-act')) btn = t; } catch (eG) { /* ignore */ }
+                }
+                if (!btn) return;
+                var act = btn.getAttribute ? btn.getAttribute('data-pm-act') : '';
+                if (act) predBattleChoice(act);
+            });
+        }
         ui.predList.addEventListener('change', function (e) {
             var sel = closestMatch(e && e.target, 'pjsel');
             if (!sel) return;
