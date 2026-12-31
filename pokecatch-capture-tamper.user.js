@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.1
+// @version      2.8.2
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -71,7 +71,7 @@
      *   CONFIG.UNDERGROUND.LOOT_MULT        全局掉落倍率（原始 1.2；旧版在 CONFIG.UNDERGROUND.LOOT.LOOT_MULT）
      *   CONFIG.UNDERGROUND.LOOT.WALL_ROLLS  每层墙壁掉落掷骰次数（原始 2）
      *   CONFIG.UNDERGROUND.LOOT.GUARD_ROLLS 每 GUARD_EVERY 层守卫掉落掷骰次数（原始 2）
-     *   CONFIG.UNDERGROUND.LOOT.ITEMS[i].w[] 各物品在 7 个深度段的权重（含晶洞 geode0~4、化石、石板、糖果…）
+     *   CONFIG.UNDERGROUND.LOOT.ITEMS[i].w[] 各物品在 8 个深度段的权重（含晶洞 geode0~4、化石、石板、糖果…）
      *   抽中概率 = 该物品权重 ÷ 同深度段奖池内全部可用物品权重之和；权重设 0 即从奖池剔除。
      *   面板里直接填写（并显示）这份游戏原版权重 w[]（如 150–199 层：金币 617 / 碎片 20 / 神奇糖果 12 /
      *   至高晶洞 0.1）；「原始数值」恢复的是游戏原版权重本身，未改动的物品不保存覆盖值（始终跟随原版）。
@@ -372,7 +372,7 @@
         dropOn: false, wildMult: 1, geodePct: 10, chapterPct: 3, chapterShinyPct: 10,
         // 地下通道掉落（UNDERGROUND.LOOT）
         ugLootMult: 1.2, ugWallRolls: 2, ugGuardRolls: 2,
-        ugBand: 5, // 当前编辑的深度段索引（0~6），默认 150–199 层
+        ugBand: 5, // 当前编辑的深度段索引（0~7），默认 150–199 层
         // 各层物品权重覆盖存于 state.ugRaw[band][id] = 游戏原版权重绝对值（缺省 = 用游戏原版）
         // 野生遭遇（HABITATS）：encOv[地点键][层键][物种id] = 权重（只存覆盖值）
         // 稀有出现（DAILY_SPOTS / ZONE_EXTRAS，不在 HABITATS 中）：encSpOv[条目键|物种键] = 该物种在遭遇池中的最终占比（只存覆盖值）
@@ -474,9 +474,6 @@
         { id: 'stone2', name: '进化石·稀有' },
         { id: 'evo-item', name: '进化道具·常见' },
         { id: 'evo-item-sinnoh', name: '进化道具·神奥' },
-        { id: 'berry', name: '树果·常见' },
-        { id: 'berry2', name: '树果·稀有' },
-        { id: 'starf-berry', name: '星星果' },
         { id: 'geode0', name: '晶洞·普通' },
         { id: 'geode1', name: '晶洞·少见' },
         { id: 'geode2', name: '晶洞·稀有' },
@@ -488,11 +485,11 @@
     var UG_BANDS = [
         { idx: 0, label: '1–24 层' }, { idx: 1, label: '25–49 层' }, { idx: 2, label: '50–74 层' },
         { idx: 3, label: '75–99 层' }, { idx: 4, label: '100–149 层' }, { idx: 5, label: '150–199 层' },
-        { idx: 6, label: '200 层以上' }
+        { idx: 6, label: '200–249 层' }, { idx: 7, label: '250 层以上' }
     ];
     var UG_BAND_COUNT = UG_BANDS.length;
     // state.ugRaw[band][id] = 该深度段内该物品的手动权重（绝对原值，缺省 = 用游戏原版权重 w[band]）
-    // 7 个深度段彼此独立；只保存与原版不同的覆盖项，因此「原始数值」只需清空覆盖
+    // 8 个深度段彼此独立；只保存与原版不同的覆盖项，因此「原始数值」只需清空覆盖
     function makeUgRaw(template) {
         var out = [];
         for (var b = 0; b < UG_BAND_COUNT; b++) {
@@ -517,7 +514,7 @@
         var v = row[id];
         return typeof v === 'number' && isFinite(v) && v >= 0 ? v : null;
     }
-    // base.lootItems 捕获后建立 id → 7 层原版权重 映射
+    // base.lootItems 捕获后建立 id → 8 层原版权重 映射
     function ugOrigMap() {
         if (!base || !base.lootItems) return null;
         if (!base.ugOrigMap) {
@@ -582,12 +579,11 @@
         saveState();
     }
 
-    // 预设用模板（应用到全部 7 个深度段）
+    // 预设用模板（应用到全部 8 个深度段）
     var DROP_UG_PRESET = {
         money: 0.1, shards: 2, 'rare-candy': 40,
         'exp-candy-s': 1, 'exp-candy-m': 3, 'exp-candy-xl': 3, 'exp-candy-big': 3,
         stone: 15, stone2: 15, 'evo-item': 15, 'evo-item-sinnoh': 15,
-        berry: 2, berry2: 3, 'starf-berry': 20,
         geode0: 4, geode1: 4, geode2: 6, geode3: 10, geode4: 100,
         fossil: 20, plate: 30
     };
@@ -649,11 +645,11 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.1';
+    var SCRIPT_VERSION = '2.8.2';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
-    var ugShownBand = 5; // 面板 21 个输入框当前对应哪个深度段
+    var ugShownBand = 5; // 面板各权重输入框当前对应哪个深度段
     var PRED_TGTS = {}; // 预测条目可跳转目标：pk -> [{region, chapter, label}]
     var PRED_SEL = {};  // 多地点条目下拉选择：pk -> index（跨刷新保留）
     var PRED_GROUP_KEY = ['boss', 'wild', 'spot', 'special']; // 预测分组：超级 Boss / 野生掉落 / 定点仪式 / 特殊途径
@@ -7123,7 +7119,10 @@
             if (Array.isArray(loot.ITEMS)) {
                 loot.ITEMS.forEach(function (it) {
                     if (it && typeof it.id === 'string' && Array.isArray(it.w)) {
-                        base.lootItems.push({ id: it.id, item: it, orig: it.w.slice() });
+                        base.lootItems.push({
+                            id: it.id, item: it, orig: it.w.slice(),
+                            origG: Array.isArray(it.g) ? it.g.slice() : null
+                        });
                     }
                 });
             }
@@ -10748,14 +10747,29 @@
             ugMigrateLegacy(); // 旧版倍率 → 绝对权重（只在截获原权重后做一次）
             base.lootItems.forEach(function (rec) {
                 var w = rec.item.w;
+                var gArr = Array.isArray(rec.item.g) ? rec.item.g : null;
+                var ogArr = rec.origG;
                 for (var i = 0; i < rec.orig.length; i++) {
                     var orig = Number(rec.orig[i]) || 0;
                     var v = orig;
+                    var ov = null;
                     if (dropOn) {
-                        var ov = ugRawGet(i, rec.id); // 直接权重覆盖（未设置 = 游戏原版）
+                        ov = ugRawGet(i, rec.id); // 直接权重覆盖（未设置 = 游戏原版）
                         if (ov != null) v = ov;
                     }
                     w[i] = v;
+                    // 新版守卫权重 g[]（守卫层实际读取）：跟随 w 的修改按原比例缩放，关闭/未改时恢复原版
+                    if (gArr && ogArr && i < gArr.length && i < ogArr.length) {
+                        if (ov != null) {
+                            var origG = Number(ogArr[i]) || 0;
+                            var gv;
+                            if (orig > 0 && origG > 0) gv = origG * (ov / orig);
+                            else gv = ov > 0 ? ov : 0;
+                            gArr[i] = gv;
+                        } else {
+                            gArr[i] = ogArr[i];
+                        }
+                    }
                 }
             });
             if (ui) loadUgBandInputs();
@@ -17399,7 +17413,7 @@
             state.dropOn = true;
             var patch = {};
             for (var k in DROP_PRESET) patch[k] = DROP_PRESET[k];
-            patch.ugRaw = ugPresetRows(DROP_UG_PRESET); // 预设按各层原版权重 × 倍率生成绝对权重（7 个深度段）
+            patch.ugRaw = ugPresetRows(DROP_UG_PRESET); // 预设按各层原版权重 × 倍率生成绝对权重（8 个深度段）
             patch.bossGem = makeBossGemAll(100);   // 章节 Boss 全部写 gem=1 必掉
             setState(patch);
         });
@@ -17513,7 +17527,7 @@
         return isFinite(sel) ? ugBandOf(sel) : ugShownBand;
     }
 
-    // 把当前显示的 21 个输入框写回 state.ugRaw[ugShownBand]（切层/复制前调用，避免未失焦的编辑丢失）
+    // 把当前显示的 18 个输入框写回 state.ugRaw[ugShownBand]（切层/复制前调用，避免未失焦的编辑丢失）
     function commitUgInputs() {
         if (!ui) return;
         UG_ITEMS.forEach(function (it) {
@@ -17525,7 +17539,7 @@
         });
     }
 
-    // 把 state.ugRaw[ugShownBand]（未设置 = 游戏原版）的 21 个权重填进输入框，并标出该层原版权重
+    // 把 state.ugRaw[ugShownBand]（未设置 = 游戏原版）的 18 个权重填进输入框，并标出该层原版权重
     function loadUgBandInputs() {
         if (!ui) return;
         var omap = ugOrigMap();
