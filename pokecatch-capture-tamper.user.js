@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.7.8
+// @version      2.7.9
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -641,7 +641,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.7.8';
+    var SCRIPT_VERSION = '2.7.9';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -11176,7 +11176,8 @@
             var html = '<div class="pred-msg-txt">' + hEsc(text || '') + '</div><div class="pred-msg-acts">';
             actions.forEach(function (a) {
                 html += '<button type="button" class="pred-act' + (a.primary ? ' primary' : '') + (a.close ? ' close' : '') +
-                    '" data-pm-act="' + hEsc(a.act) + '" title="' + hEsc(a.title || '') + '">' + hEsc(a.label) + '</button>';
+                    '" data-pm-act="' + hEsc(a.act) + '"' + (a.close ? ' aria-label="关闭"' : '') +
+                    ' title="' + hEsc(a.title || '') + '">' + hEsc(a.label) + '</button>';
             });
             html += '</div>';
             var notes = [];
@@ -11258,7 +11259,7 @@
         setPredMsg('战斗进行中，当前战斗尚未结束，请选择下一步：', true, [
             { act: 'entry', label: '跳转到进度界面对应地点', title: '保留当前战斗，只打开进度地图并定位到该地点入口', primary: false },
             { act: 'enter', label: '直接前往地点内', title: '结束当前战斗并直接进入该地点（目标为当前章节时返回当前战斗）', primary: true },
-            { act: 'close', label: '关闭', title: '关闭提示并取消本次跳转（不结束当前战斗、不改变状态）', close: true }
+            { act: 'close', label: '×', title: '关闭提示并取消本次跳转（不结束当前战斗、不改变状态）', close: true }
         ], '目标：' + title + '。「跳转到进度界面对应地点」仅定位进度地图入口；「直接前往地点内」会结束当前战斗并进入目标地点。');
         predBattlePending = {
             region: region || null,
@@ -11635,7 +11636,7 @@
             : ('地点检测：当前 ' + det.desc + '，与目标地点不一致' + (det.reason ? '（' + det.reason + '）' : '')));
         lines.push('天气检测：' + (wx ? wx.text : '无天气 / 时段要求'));
         setPredMsg(head, warn, [
-            { act: 'close', label: '关闭', title: '关闭提示并停止本次地点 / 天气检测', close: true }
+            { act: 'close', label: '×', title: '关闭提示并停止本次地点 / 天气检测', close: true }
         ], lines, { keepDetect: true, ttl: 0 });
     }
     var PRED_DETECT_POLL = 800;
@@ -15444,7 +15445,7 @@
             '.pred-act:hover{background:var(--surface-3);border-color:var(--accent-line)}',
             '.pred-act.primary{border-color:#6aaaff;background:linear-gradient(180deg,#4a95f7,#2e6fd2);color:#fff}',
             '.pred-act.primary:hover{filter:brightness(1.08)}',
-            '.pred-act.close{flex:0 0 auto;padding:0 12px;color:var(--txt-2)}',
+            '.pred-act.close{flex:0 0 auto;align-self:center;width:22px;height:22px;padding:0;border-radius:6px;font-size:15px;line-height:1;color:var(--txt-2)}',
             '.pred-act.close:hover{color:var(--txt)}',
             '.pred-msg-note{margin-top:5px;font-size:10px;line-height:1.45;color:var(--muted)}',
             '.pred-msg-note + .pred-msg-note{margin-top:2px}',
