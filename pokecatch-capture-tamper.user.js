@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.5
+// @version      2.8.6
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -646,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.5';
+    var SCRIPT_VERSION = '2.8.6';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -12279,7 +12279,24 @@
             var m = /assets\/pokemon\/(?:art\/)?(shiny\/)?(?:still\/)?(\d+)\.(?:png|gif|webp)/.exec(src);
             if (!m) return null;
             var shiny = !!m[1] || !!(box.querySelector && box.querySelector('.shiny-ico'));
-            return { id: m[2], get: isGet, give: isGive, shiny: shiny };
+            // 2026-12 线上包：交易 / 闪光交易的「物种格子」（.ot-cell.ot-sp，如 利欧路 14 个交换 / 可交换 5 个）
+            // 里的 .ot-box 是 get 侧（可交换数 > 0 时为 get have，否则 get plain）；它只是「该物种的报价分类卡」，
+            // 不是「你将收到的宝可梦」，不能用「已拥有 ≥1 只」标重复（拥有 1 只不算重复）。
+            // 按祖先 .ot-cell.ot-sp / 自身 .plain 识别为物种卡片，走「拥有 ≥ 2 只」判定。
+            var plain = !!(box.classList && box.classList.contains('plain'));
+            if (!plain) {
+                try {
+                    var pn = box.parentNode || null, guard = 0;
+                    while (pn && guard++ < 8) {
+                        if (pn.classList && pn.classList.contains('ot-sp')) { plain = true; break; }
+                        pn = pn.parentNode || null;
+                    }
+                } catch (eP) { /* ignore */ }
+            }
+            if (!plain && typeof box.closest === 'function') {
+                try { plain = !!box.closest('.ot-cell.ot-sp'); } catch (eC) { /* ignore */ }
+            }
+            return { id: m[2], get: isGet, give: isGive, shiny: shiny, plain: plain };
         } catch (e) { return null; }
     }
 
@@ -12361,7 +12378,12 @@
                 var dup = false, tip = '', shiny = false;
                 if (info) {
                     shiny = !!info.shiny;
-                    if (info.get) {
+                    if (info.plain) {
+                        // 物种格子卡片：重复 = 拥有两只或两只以上（同种、同闪光状态、同归属地区），
+                        // 拥有 1 只时哪怕已拥有（.ot-have 勾）也不算重复
+                        dup = !!(shiny ? snap.giveDup[info.id] : snap.giveDupNorm[info.id]);
+                        if (dup) tip = shiny ? '重复闪光：你还有同种闪光，可放心用于交换' : '重复：你还有同种宝可梦，可放心用于交换';
+                    } else if (info.get) {
                         dup = !!(shiny ? snap.own[info.id] : snap.ownNorm[info.id]);
                         if (dup) tip = shiny ? '重复闪光：你已拥有该闪光，再获得只算重复' : '重复：你已拥有该宝可梦，再获得只加经验';
                     } else if (info.give) {
