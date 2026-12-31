@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.4
+// @version      2.8.5
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -646,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.4';
+    var SCRIPT_VERSION = '2.8.5';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -9174,6 +9174,7 @@
         return ASSET_BASE + 'pokemon/' + Math.max(1, n) + '.png';
     }
     // 蛋闪 / 刺刺耳皮卡丘预测（结构化界面；数据来自同一 hatchPredictEgg / hatchPredictNext）
+    // 卡片样式对齐游戏寄养屋蛋卡：第 N 号蛋 + 闪光徽标 + 大号名称 + 宝可梦图像 + 虚线 + 进度条 / 倒计时
     function hatchPredHtml(save) {
         var sv = save || readGameSave();
         var g = hatchGame();
@@ -9193,22 +9194,28 @@
             if (pred.shiny) shinyN++;
             if (pred.spiky) spikyN++;
             var ready = hatchEggReady(egg);
-            var eta;
-            if (ready) eta = '已就绪';
-            else {
-                var left = (+egg.hatchAt) - now;
-                eta = isFinite(left) && left > 0 ? ('还需 ' + hatchFmtMs(left)) : '计时中';
+            var left = (+egg.hatchAt) - now;
+            var pct = 0;
+            if (ready) pct = 100;
+            else if (isFinite(+egg.laidAt) && isFinite(+egg.hatchAt) && +egg.hatchAt > +egg.laidAt) {
+                pct = Math.max(0, Math.min(100, (now - +egg.laidAt) / (+egg.hatchAt - +egg.laidAt) * 100));
             }
+            var etaHtml;
+            if (ready) etaHtml = '<span class="ht-egg-eta ok">已就绪</span>';
+            else if (isFinite(left) && left > 0) etaHtml = '<span class="ht-egg-eta">还剩 <b>' + hatchFmtHms(left) + '</b></span>';
+            else etaHtml = '<span class="ht-egg-eta">计时中</span>';
+            var eggNo = +egg.k;
+            if (!isFinite(eggNo)) eggNo = i + 1;
             var sideTxt = '';
             if (pred.spiky) sideTxt = '刺刺耳★';
             else if (+egg.id === sp.egg) sideTxt = '普通皮丘';
             var pill, detail, cls;
             if (pred.confirmed) {
-                pill = pred.shiny ? '异色★' : '非异色';
+                pill = pred.shiny ? '异色★' : '非闪光';
                 detail = pred.source === 'server' ? '服务器确认' : '已确认';
                 cls = pred.shiny ? 'shiny' : 'plain';
             } else if (pred.roll != null) {
-                pill = pred.shiny ? '蛋闪★' : '非闪';
+                pill = pred.shiny ? '蛋闪★' : '非闪光';
                 detail = hatchRollText(pred.roll) + (pred.shiny ? ' < ' : ' ≥ ') + hatchPctText(pred.rate);
                 cls = pred.shiny ? 'shiny' : 'plain';
             } else {
@@ -9216,29 +9223,38 @@
                 detail = '缺少随机序号';
                 cls = 'plain';
             }
-            rows.push('<div class="ht-row' + (ready ? ' ready' : '') + '">' +
-                '<img class="ht-ico" src="' + hatchEscHtml(hatchEggSprite(pred.id)) + '" alt="">' +
-                '<div class="ht-main">' +
+            rows.push('<div class="ht-row ht-egg' + (ready ? ' ready' : '') + '">' +
+                '<div class="ht-egg-top">' +
+                '<span class="ht-egg-no">第' + eggNo + '号蛋</span>' +
+                '<span class="ht-pill ' + cls + '">' + pill + '</span>' +
+                '</div>' +
+                '<div class="ht-egg-mid">' +
+                '<div class="ht-egg-main">' +
                 '<div class="ht-name">' + hatchEscHtml(hatchEggSpeciesName(pred.id)) + '<span class="ht-id">#' + pred.id + '</span></div>' +
-                '<div class="ht-sub"><span class="ht-tag' + (ready ? ' ok' : '') + '">' + hatchEscHtml(eta) + '</span>' +
+                '<div class="ht-sub">' +
                 (sideTxt ? '<span class="ht-tag' + (pred.spiky ? ' gold' : '') + '">' + hatchEscHtml(sideTxt) + '</span>' : '') +
+                '<span class="ht-roll">' + hatchEscHtml(detail) + '</span>' +
                 '</div></div>' +
-                '<div class="ht-res"><span class="ht-pill ' + cls + '">' + pill + '</span>' +
-                '<div class="ht-roll">' + hatchEscHtml(detail) + '</div></div>' +
+                '<div class="ht-egg-art"><img class="ht-ico" src="' + hatchEscHtml(hatchEggSprite(pred.id)) + '" alt=""></div>' +
+                '</div>' +
+                '<div class="ht-egg-div"></div>' +
+                '<div class="ht-egg-foot">' +
+                '<div class="ht-egg-bar"><i style="width:' + pct.toFixed(1) + '%"></i></div>' + etaHtml +
+                '</div>' +
                 '</div>');
         }
         var out = [];
         out.push('<div class="ht-sec-head"><span class="ht-sec-title">现有蛋</span><span class="ht-count">' + eggs.length + ' 枚</span>' +
             (eggs.length ? '<span class="ht-sum">蛋闪 <b>' + shinyN + '</b> · 刺刺耳 <b>' + spikyN + '</b></span>' : '') + '</div>');
         if (!eggs.length) out.push('<div class="ht-empty">孵化器里还没有蛋</div>');
-        else out.push('<div class="ht-list">' + rows.join('') + '</div>');
+        else out.push('<div class="ht-list ht-eggs">' + rows.join('') + '</div>');
 
         var next = hatchPredictNext(sv, 4);
         var waitHead = '';
         if (next.ok && next.waitMs >= 0) {
             waitHead = '<span class="ht-wait">约 ' + hatchEscHtml(hatchFmtMs(next.waitMs)) + '后</span>';
         }
-        out.push('<div class="ht-sec-head ht-gap"><span class="ht-sec-title">下一颗蛋</span>' + waitHead + '</div>');
+        out.push('<div class="ht-sec-head ht-gap"><span class="ht-sec-title">下一颗蛋预测</span>' + waitHead + '</div>');
         if (!next.ok) {
             out.push('<div class="ht-empty">' + hatchEscHtml(next.reason) + '</div>');
         } else {
@@ -9248,9 +9264,19 @@
                     ((hatchPensionCfg() || {}).SHINY_BERRY_MULT || 2) + '</div>');
             }
             var nrows = [];
+            var nextPct = 0, hasNextWait = !!(next.waitMs >= 0);
+            if (hasNextWait) {
+                var Pp = hatchPensionCfg() || {};
+                var eggMs2 = (+Pp.EGG_MIN > 0 ? +Pp.EGG_MIN : 240) * 60000;
+                var pObj = hatchPension() || {};
+                var goal2 = (+pObj.eggGoal > 0) ? +pObj.eggGoal : eggMs2;
+                var cur2 = +pObj.egg > 0 ? +pObj.egg : 0;
+                nextPct = goal2 > 0 ? Math.max(0, Math.min(100, cur2 / goal2 * 100)) : 0;
+            }
             for (var j = 0; j < next.eggs.length; j++) {
                 var ne = next.eggs[j];
-                var sub = '亲代 ' + hatchEscHtml(ne.parentName) + '<span class="ht-dot">·</span>k=' + ne.k;
+                var sub = '亲代 ' + hatchEscHtml(ne.parentName) + '<span class="ht-dot">·</span>k=' + ne.k +
+                    '<span class="ht-dot">·</span>' + hatchRollText(ne.roll) + (ne.shiny ? ' &lt; ' : ' ≥ ') + hatchPctText(ne.rate);
                 if (ne.baseId === sp.egg) {
                     if (ne.spiky) {
                         sub += '<span class="ht-dot">·</span><span class="ht-tag gold">刺刺耳★</span>' +
@@ -9259,17 +9285,29 @@
                         sub += '<span class="ht-dot">·</span>普通皮丘 ' + hatchRollText(ne.rollSpiky) + ' ≥ ' + hatchPctText(sp.rate);
                     }
                 }
-                nrows.push('<div class="ht-row">' +
-                    '<span class="ht-idx">' + (j + 1) + '</span>' +
-                    '<img class="ht-ico" src="' + hatchEscHtml(hatchEggSprite(ne.id)) + '" alt="">' +
-                    '<div class="ht-main">' +
+                var nfoot = '';
+                if (j === 0 && hasNextWait) {
+                    nfoot = '<div class="ht-egg-div"></div>' +
+                        '<div class="ht-egg-foot">' +
+                        '<div class="ht-egg-bar"><i style="width:' + nextPct.toFixed(1) + '%"></i></div>' +
+                        '<span class="ht-egg-eta">约 <b>' + hatchEscHtml(hatchFmtHms(next.waitMs)) + '</b> 后</span>' +
+                        '</div>';
+                }
+                nrows.push('<div class="ht-row ht-egg ht-egg-next">' +
+                    '<div class="ht-egg-top">' +
+                    '<span class="ht-egg-no"><span class="ht-idx">' + (j + 1) + '</span>未来第 ' + (j + 1) + ' 颗</span>' +
+                    '<span class="ht-pill ' + (ne.shiny ? 'shiny' : 'plain') + '">' + (ne.shiny ? '蛋闪★' : '非闪光') + '</span>' +
+                    '</div>' +
+                    '<div class="ht-egg-mid">' +
+                    '<div class="ht-egg-main">' +
                     '<div class="ht-name">' + hatchEscHtml(hatchEggSpeciesName(ne.id)) + '<span class="ht-id">#' + ne.id + '</span></div>' +
-                    '<div class="ht-sub">' + sub + '</div></div>' +
-                    '<div class="ht-res"><span class="ht-pill ' + (ne.shiny ? 'shiny' : 'plain') + '">' + (ne.shiny ? '蛋闪★' : '非闪') + '</span>' +
-                    '<div class="ht-roll">' + hatchRollText(ne.roll) + (ne.shiny ? ' &lt; ' : ' ≥ ') + hatchPctText(ne.rate) + '</div></div>' +
+                    '<div class="ht-sub">' + sub + '</div>' +
+                    '</div>' +
+                    '<div class="ht-egg-art"><img class="ht-ico" src="' + hatchEscHtml(hatchEggSprite(ne.id)) + '" alt=""></div>' +
+                    '</div>' + nfoot +
                     '</div>');
             }
-            out.push('<div class="ht-list">' + nrows.join('') + '</div>');
+            out.push('<div class="ht-list ht-eggs">' + nrows.join('') + '</div>');
             var waitN = 0;
             try { if (typeof g.eggsWaitingN === 'function') waitN = Math.max(0, +g.eggsWaitingN() || 0); } catch (e5) { waitN = 0; }
             if (waitN > 0) out.push('<div class="ht-note warn">' + waitN + ' 枚等待入孵会占用随机序号，预测可能顺延</div>');
@@ -9312,6 +9350,14 @@
         if (h > 0) return h + ' 小时 ' + m + ' 分';
         if (m > 0) return m + ' 分 ' + sec + ' 秒';
         return sec + ' 秒';
+    }
+
+    function hatchFmtHms(ms) {
+        if (!(ms > 0)) return '00:00:00';
+        var sec0 = Math.ceil(ms / 1000);
+        var h = Math.floor(sec0 / 3600), m = Math.floor((sec0 % 3600) / 60), sec = sec0 % 60;
+        var p2 = function (v) { return (v < 10 ? '0' : '') + v; };
+        return p2(h) + ':' + p2(m) + ':' + p2(sec);
     }
 
     function hatchFmtTime(t) {
@@ -15686,6 +15732,36 @@
             '.ht-note{margin:5px 0 0;padding:6px 8px;border-radius:var(--r-sm);font-size:10.5px;line-height:1.5;color:#a9c9f8;background:var(--accent-soft);border:1px solid rgba(91,155,245,.2)}',
             '.ht-note.warn{color:#f2c88b;background:var(--warn-soft);border-color:var(--warn-line)}',
             '.ht-card .ht-note:first-child{margin-top:0}',
+            '#hatchPred{background:transparent;border:0;padding:0;margin-bottom:0}',
+            '#hatchPred .ht-sec-title{color:#6fb3ff;font-size:13px;font-weight:800;letter-spacing:.01em}',
+            '#hatchPred .ht-sec-head{margin-bottom:8px}',
+            '#hatchPred .ht-count{background:rgba(91,155,245,.16);color:#9cc6ff}',
+            '.ht-list.ht-eggs{gap:8px}',
+            '.ht-row.ht-egg{display:block;padding:10px 12px 11px;border-radius:12px;border:1px solid rgba(78,130,190,.45);background:linear-gradient(180deg,#15273e,#0e1b2c);box-shadow:0 2px 8px rgba(0,0,0,.22)}',
+            '.ht-row.ht-egg.ready{border-color:rgba(79,213,152,.42);background:linear-gradient(180deg,#12302a,#0c211c)}',
+            '.ht-egg-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 3px}',
+            '.ht-egg-no{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:#93a9c4;letter-spacing:.02em;white-space:nowrap}',
+            '.ht-egg-mid{display:flex;align-items:center;gap:10px}',
+            '.ht-egg-main{flex:1;min-width:0}',
+            '.ht-row.ht-egg .ht-name{display:block;font-size:21px;font-weight:800;color:#fff;line-height:1.25;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+            '.ht-row.ht-egg .ht-id{display:inline-block;margin-left:5px;font-size:10px;font-weight:500;color:#7f95b2;vertical-align:2px}',
+            '.ht-egg-art{flex:none;width:54px;height:54px;border-radius:11px;border:1px solid rgba(91,155,245,.24);background:radial-gradient(circle at 50% 42%,rgba(91,155,245,.24),rgba(10,18,32,.55));display:flex;align-items:center;justify-content:center;overflow:hidden}',
+            '.ht-row.ht-egg.ready .ht-egg-art{border-color:rgba(79,213,152,.3);background:radial-gradient(circle at 50% 42%,rgba(79,213,152,.2),rgba(10,18,32,.55))}',
+            '.ht-egg-art .ht-ico{width:48px;height:48px;object-fit:contain;image-rendering:pixelated;filter:drop-shadow(0 2px 3px rgba(0,0,0,.4))}',
+            '.ht-row.ht-egg .ht-sub{display:flex;align-items:center;gap:4px 6px;flex-wrap:wrap;margin-top:3px;font-size:10px;color:#9fb4cf;line-height:1.45}',
+            '.ht-row.ht-egg .ht-roll{font-size:10px;color:#8ba2bf;white-space:normal;line-height:1.45;word-break:break-word}',
+            '.ht-egg-div{margin:8px 0 8px;border-top:1px dashed rgba(120,150,190,.34)}',
+            '.ht-egg-foot{display:flex;align-items:center;gap:10px}',
+            '.ht-egg-bar{flex:1;height:7px;border-radius:999px;background:rgba(110,140,180,.25);overflow:hidden}',
+            '.ht-egg-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#3f9bf0,#55d6f5)}',
+            '.ht-row.ht-egg.ready .ht-egg-bar i{background:linear-gradient(90deg,#34b97c,#6be3a6)}',
+            '.ht-egg-eta{flex:none;font-size:11px;color:#a9bdd6;white-space:nowrap;font-variant-numeric:tabular-nums}',
+            '.ht-egg-eta b{font-size:13px;font-weight:800;color:#fff;font-family:ui-monospace,Consolas,monospace;letter-spacing:.02em}',
+            '.ht-egg-eta.ok{color:#7fe0ad;font-weight:700}',
+            '.ht-row.ht-egg .ht-pill{flex:none;padding:2px 10px;font-size:10.5px;font-weight:700;border-radius:999px}',
+            '.ht-row.ht-egg .ht-pill.plain{color:#b6c8e0;border-color:rgba(120,150,190,.4);background:rgba(255,255,255,.03)}',
+            '.ht-row.ht-egg .ht-pill.shiny{color:#ffd98a;border-color:rgba(240,180,95,.5);background:rgba(240,180,95,.14)}',
+            '.ht-row.ht-egg .ht-idx{width:16px;height:16px;border-radius:5px;font-size:9.5px;vertical-align:0}',
             '.ht-cast-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0 0 2px}',
             '.ht-cast-item{display:flex;align-items:center;gap:7px;padding:7px 8px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--surface);min-width:0}',
             '.ht-cast-item.dis{opacity:.42}',
