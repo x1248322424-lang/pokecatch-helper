@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.5.17
+// @version      2.5.18
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -638,7 +638,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.5.17';
+    var SCRIPT_VERSION = '2.5.18';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -4851,7 +4851,7 @@
                 }
             }
         }
-        // ---- 地下通道：实测择优（基于游戏真实 Underground.simulate，异步；命中缓存则直接替换初选）
+        // ---- 地下通道：实测择优（基于游戏真实 Underground.simulate，按当前真实种子异步择优；命中缓存则直接替换初选）
         var ugPickRefined = 0;
         if (modeKey === 'underground' && picked.length && !(setup.ugResolved && setup.ugResolved.occupied)) {
             try {
@@ -12610,6 +12610,62 @@
             return on ? C : null;
         } catch (e) { return null; }
     }
+    // 解析 underSeed 返回为模拟种子：本地整数或 "n.s"（与 recUgRealSim 同口径）
+    function recUgSeedValue(res, underN) {
+        if (res && res.local === true) return { seed: underN, n: underN, local: true };
+        if (res && typeof res === 'object'
+            && typeof res.n === 'number' && isFinite(res.n) && res.n >= 0 && Math.floor(res.n) === res.n
+            && typeof res.s === 'string' && res.s.length > 0) {
+            return { seed: String(res.n) + '.' + res.s.slice(0, 32), n: res.n, local: false };
+        }
+        return null;
+    }
+    // 取某套阵容在「当前出发种子」下的真实种子；离线 / 单人直接用 under.n；云端失败或超时返回 null
+    function recUgRealSeedFor(themeKey, start, picked, save) {
+        var underN = recUgUnderN(save);
+        var uids = [];
+        for (var i = 0; i < picked.length; i++) {
+            var rm = picked[i] && picked[i].mon;
+            if (!rm || rm.uid == null || rm.uid === '') return Promise.resolve(null);
+            uids.push(String(rm.uid));
+        }
+        var C = recUgCloudMod();
+        if (!C || typeof C.underSeed !== 'function') return Promise.resolve({ seed: underN, n: underN, local: true });
+        var list = uids.slice().sort();
+        var sig = underN + '|' + themeKey + '|' + start + '|' + list.join(',');
+        var p = recUgSeedCache[sig];
+        if (!p) {
+            try {
+                p = C.underSeed({ n: underN, t: themeKey + '|' + start + '|' + list.join(',') });
+            } catch (e) { p = null; }
+            if (p && typeof p.then === 'function') {
+                var cks = Object.keys(recUgSeedCache);
+                if (cks.length >= 160) { for (var ci = 0; ci < cks.length - 159; ci++) delete recUgSeedCache[cks[ci]]; }
+                recUgSeedCache[sig] = p;
+                (function (pp, key) {
+                    var drop = function () { if (recUgSeedCache[key] === pp) delete recUgSeedCache[key]; };
+                    pp.then(function (res) {
+                        if (!recUgSeedValue(res, underN)) drop();
+                    }, drop);
+                })(p, sig);
+            } else {
+                p = null;
+            }
+        }
+        if (!p || typeof p.then !== 'function') return Promise.resolve(null);
+        return new Promise(function (resolve) {
+            var done = false;
+            var timer = null;
+            var finish = function (v) {
+                if (done) return;
+                done = true;
+                if (timer != null) { try { clearTimeout(timer); } catch (e0) { /* ignore */ } }
+                resolve(v);
+            };
+            timer = setTimeout(function () { finish(null); }, 6000);
+            p.then(function (res) { finish(recUgSeedValue(res, underN)); }, function () { finish(null); });
+        });
+    }
     // ----------------------------------------------------------------
     // 地下通道真实环境：野生池 / 守卫池 / Mega 形态 / 主题克制（与游戏 Underground.we()/j() 同口径）
     //   · 野生池 j(1, 已通关地区图鉴上限, theme)：该主题属性、排除传说/幻兽/幼体/unique、且范围内没有进化后的终阶形态
@@ -13685,8 +13741,10 @@
     }
 
     // ----------------------------------------------------------------
-    // 地下通道推荐阵容实测择优（游戏真实引擎 Underground.simulate，异步；按阵容签名缓存）
-    //   · 初选仍按评分即时给出；后台对候选池做逐位替换（坐标下降）+ 复核，结果更优才替换并重渲染
+    // 地下通道推荐阵容实测择优（游戏真实引擎 Underground.simulate，异步；按阵容签名 + 当前种子序号缓存）
+    //   · 初选仍按评分即时给出；后台用「当前真实种子」对候选池做逐位替换（坐标下降），真实可达层数更高才替换
+    //   · 与界面「现在出发可达」同一口径：每个候选按自身真实种子（云端 underSeed / 离线 under.n）精确模拟 1 局
+    //   · 真实层数相同时，再用固定种子 pcugteam-0/1 的均值复核（更稳的优先）；云端种子不可用时退回固定种子（旧阈值）
     //   · 候选池：评分前 N + 所有已持有超级石的可 Mega 成员（保证 M 形态核心能进入评估）
     //   · 仅当捕获到真实 DEX/引擎时启用；不改变同步接口与离线回退
     // ----------------------------------------------------------------
@@ -13714,7 +13772,7 @@
             }
             parts.sort(function (a, b) { return String(a[0] + '|' + a[1]).localeCompare(String(b[0] + '|' + b[1])); });
             return JSON.stringify([
-                'ugpick-v2', thKey, start, tier || 'luxury',
+                'ugpick-v3', thKey, start, recUgUnderN(save), tier || 'luxury',
                 setup.allowLvUp ? 1 : 0, setup.allowRankUp ? 1 : 0, setup.capLevel || 100,
                 setup.maxLegends, setup.maxMegas, setup.teamSize, parts
             ]);
@@ -13833,7 +13891,7 @@
         var pool = recUgPickPool(rows, basePicked, setup, tier, megaCap);
         if (pool.length < 2) return;
         var store = recUgPickStore[key] = {
-            state: 'run', best: null, evals: 0, score: 0, startedAt: Date.now(), dead: false
+            state: 'run', best: null, evals: 0, score: 0, startedAt: Date.now(), dead: false, real: false
         };
         var baseKeys = {};
         basePicked.forEach(function (r) { baseKeys[recUgPickRowKey(r)] = 1; });
@@ -13854,23 +13912,45 @@
             try {
                 var baseTrial = basePicked.map(recUgPickCloneRow);
                 recUgPickSetMega(baseTrial, megaCap);
-                var evalTeam = async function (list, seeds) {
+                var evalAt = async function (list, seed) {
+                    if (store.dead || store.state !== 'run') return -1;
+                    var fl = await recUgPickEval(list, themeObj, start, setup, tier, seed);
+                    if (store.dead || store.state !== 'run') return -1;
+                    store.evals++;
+                    if (fl == null) return -1;
+                    await new Promise(function (r) { setTimeout(r, 0); });
+                    return fl;
+                };
+                var evalReal = async function (list) {
+                    if (store.dead || store.state !== 'run') return -1;
+                    var sd = await recUgRealSeedFor(thKey, start, list, save);
+                    if (store.dead || store.state !== 'run') return -1;
+                    if (!sd) return -1;
+                    return await evalAt(list, sd.seed);
+                };
+                var evalFixedAvg = async function (list) {
                     var sum = 0, cnt = 0;
-                    for (var si = 0; si < seeds.length; si++) {
-                        if (store.dead || store.state !== 'run') return -1;
-                        var fl = await recUgPickEval(list, themeObj, start, setup, tier, seeds[si]);
-                        if (store.dead || store.state !== 'run') return -1;
-                        store.evals++;
-                        if (fl == null) return -1;
+                    for (var si = 0; si < REC_UG_PICK_SEEDS.length; si++) {
+                        var fl = await evalAt(list, REC_UG_PICK_SEEDS[si]);
+                        if (fl == null || fl < 0) continue;
                         sum += fl; cnt++;
-                        await new Promise(function (r) { setTimeout(r, 0); });
                     }
                     return cnt ? sum / cnt : -1;
                 };
-                var s0 = REC_UG_PICK_SEEDS[0];
-                var bestList = baseTrial, bestScore = await evalTeam(baseTrial, [s0]);
-                if (bestScore < 0) { store.state = 'fail'; return; }
-                var baseScore0 = bestScore;
+                // 真实种子优先；云端种子不可用则退回固定种子均值（旧逻辑）
+                var useReal = true;
+                var baseScore = await evalReal(baseTrial);
+                if (baseScore < 0) {
+                    if (store.dead || store.state !== 'run') return;
+                    useReal = false;
+                    store.real = false;
+                    baseScore = await evalFixedAvg(baseTrial);
+                } else {
+                    store.real = true;
+                }
+                if (baseScore < 0) { store.state = 'fail'; return; }
+                var evalTeam = useReal ? evalReal : evalFixedAvg;
+                var bestList = baseTrial, bestScore = baseScore;
                 var tops = [{ list: baseTrial, score: bestScore }];
                 // 逐位替换（坐标下降）
                 for (var slot = 0; slot < bestList.length; slot++) {
@@ -13882,53 +13962,55 @@
                         trial[slot] = recUgPickCloneRow(cand);
                         if (!recUgPickConstraintOk(trial, cap, megaCap, setup, 0)) continue;
                         recUgPickSetMega(trial, megaCap);
-                        var sc = await evalTeam(trial, [s0]);
+                        var sc = await evalTeam(trial);
                         if (sc < 0) continue;
                         tops.push({ list: trial, score: sc });
                         if (sc > bestScore) { bestScore = sc; bestList = trial; }
                     }
                 }
-                // 复核：前 3 个不同阵容再用第二个固定种子复测，取两局均值；
-                // 只有明显优于初选（≥ +8% 且至少 +8 层）才替换，避免固定种子噪声导致乱换队
+                // 复核：得分最高的若干阵容 + 初选，再用固定种子均值测稳健性（仅作同层数时的次序）
                 tops.sort(function (a, b) { return b.score - a.score; });
                 var seen = {}, finals = [];
-                for (var ti = 0; ti < tops.length && finals.length < 3; ti++) {
+                var baseFk = baseTrial.map(recUgPickRowKey).sort().join('|');
+                for (var ti = 0; ti < tops.length && finals.length < 5; ti++) {
                     var fk = tops[ti].list.map(recUgPickRowKey).sort().join('|');
                     if (seen[fk]) continue;
                     seen[fk] = 1;
-                    finals.push(tops[ti]);
+                    finals.push({ list: tops[ti].list, score: tops[ti].score, isBase: fk === baseFk });
                 }
-                var seed1 = REC_UG_PICK_SEEDS[1];
-                var baseFk = baseTrial.map(recUgPickRowKey).sort().join('|');
+                var hasBase = false;
+                for (var hb = 0; hb < finals.length; hb++) if (finals[hb].isBase) { hasBase = true; break; }
+                if (!hasBase) finals.push({ list: baseTrial, score: baseScore, isBase: true });
+                var baseFinal = null, bestFinal = null;
                 for (var fi = 0; fi < finals.length; fi++) {
                     if (store.dead || store.state !== 'run') return;
-                    var extra = await evalTeam(finals[fi].list, [seed1]);
-                    finals[fi].final = extra >= 0 ? (finals[fi].score + extra) / 2 : finals[fi].score;
-                    finals[fi].isBase = (finals[fi].list.map(recUgPickRowKey).sort().join('|') === baseFk);
+                    var f = finals[fi];
+                    var rob = await evalFixedAvg(f.list);
+                    f.final = f.score;
+                    f.robust = rob >= 0 ? rob : f.score;
+                    if (f.isBase) baseFinal = f;
+                    if (!bestFinal
+                        || f.final > bestFinal.final
+                        || (f.final === bestFinal.final && f.robust > bestFinal.robust + 1e-9)) bestFinal = f;
                 }
-                // 初选的两局均值（若初选已在前 3 内则直接取复核值，否则补测第二种子）
-                var baseFinal = null;
-                for (var bi = 0; bi < finals.length; bi++) if (finals[bi].isBase) baseFinal = finals[bi].final;
-                if (baseFinal == null) {
-                    if (store.dead || store.state !== 'run') return;
-                    var baseExtra = await evalTeam(baseTrial, [seed1]);
-                    baseFinal = baseExtra >= 0 ? (baseScore0 + baseExtra) / 2 : baseScore0;
+                if (!baseFinal || !bestFinal) { store.state = 'fail'; return; }
+                var better;
+                if (useReal) {
+                    better = (bestFinal.final > baseFinal.final)
+                        || (bestFinal.final === baseFinal.final && bestFinal.robust > baseFinal.robust + 1e-9);
+                } else {
+                    better = (bestFinal.final >= baseFinal.final * 1.08 && bestFinal.final >= baseFinal.final + 8);
                 }
-                var bestFinal = null;
-                for (var gi = 0; gi < finals.length; gi++) {
-                    if (!bestFinal || finals[gi].final > bestFinal.final) bestFinal = finals[gi];
-                }
-                if (bestFinal && !bestFinal.isBase
-                    && bestFinal.final >= baseFinal * 1.08 && bestFinal.final >= baseFinal + 8) {
+                if (bestFinal && !bestFinal.isBase && better) {
                     store.best = bestFinal.list.map(function (r) {
                         return { uid: (r.mon && r.mon.uid != null) ? String(r.mon.uid) : '', id: r.id };
                     });
                     store.score = bestFinal.final;
-                    store.baseScore = baseFinal;
+                    store.baseScore = baseFinal.final;
                 } else {
                     store.best = null;
-                    store.score = baseFinal;
-                    store.baseScore = baseFinal;
+                    store.score = baseFinal.final;
+                    store.baseScore = baseFinal.final;
                 }
                 store.state = 'done';
             } catch (eKick) {
@@ -14223,10 +14305,10 @@
                 try {
                     var ugPickSt = recUgPickStatus(setup, (plan && plan.rows) || [], tier, save);
                     if (ugPickSt && ugPickSt.state === 'run') {
-                        fc.metricsHtml += '<div class="rec-formula">后台实测择优中…（完成后自动更新推荐阵容）</div>';
+                        fc.metricsHtml += '<div class="rec-formula">后台按当前真实种子择优中…（完成后自动更新推荐阵容）</div>';
                         fc.noCache = true;
                     } else if (plan && plan.ugPickRefined) {
-                        fc.metricsHtml += '<div class="rec-formula">阵容已按游戏引擎实测择优</div>';
+                        fc.metricsHtml += '<div class="rec-formula">阵容已按当前真实种子实测择优</div>';
                     }
                 } catch (eUgSt) { /* ignore */ }
                 if (layer.fallbackNote) fc.noCache = true;
