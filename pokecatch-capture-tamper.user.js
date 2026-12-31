@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.2
+// @version      2.8.3
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -435,7 +435,8 @@
     // 寄养屋天气键 → 中文（只列 parkNode 可能出现 + 兜底）
     var CASTFORM_WEATHER_CN = {
         sun: '晴天', rain: '下雨', storm: '暴风雨', snow: '下雪',
-        blizzard: '暴风雪', sand: '沙尘暴', ash: '火山灰', fog: '大雾', breeze: '微风', gale: '大风'
+        blizzard: '暴风雪', sand: '沙尘暴', ash: '火山灰', fog: '大雾', breeze: '微风', gale: '大风',
+        psyche: '精神场地'
     };
     var CASTFORM_WEATHER_SHORT = { sun: '晴', rain: '雨', storm: '暴风雨', snow: '雪' };
     // 口味：游戏 TASTES 属性 / 口味对应关系（atk=辣、def=酸、spa=涩、spd=苦、spe=甜）
@@ -645,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.2';
+    var SCRIPT_VERSION = '2.8.3';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -2739,7 +2740,7 @@
 
     // 参考站 calcTowerMonSixStatSum：按实际等阶 / 异色 / 口味计算 6 项面板（资源档 f2p 强制 0 阶 / 无异色 / 无口味）
     function recCalcStats(sp, mon, opt) {
-        var tc = (cfg && cfg.TASTE) || {};
+        var tc = (cfg && (cfg.TASTES || cfg.TASTE)) || {};
         var tasteMax = positive(tc.MAX, REC_TASTE_DEF.MAX);
         var tasteCap = num(tc.CAP, REC_TASTE_DEF.CAP);
         var tasteLin = num(tc.LIN, REC_TASTE_DEF.LIN);
@@ -2877,6 +2878,10 @@
     function recCfgNum(key, def) {
         var c = recCfgSrc();
         var v = c && c[key];
+        // 2026-12 线上包：RANK_STAT / RANK_MAX 等地下通道数值移到 CONFIG.UNDERGROUND 下
+        if (!(typeof v === 'number' && isFinite(v)) && c && c.UNDERGROUND && typeof c.UNDERGROUND[key] === 'number' && isFinite(c.UNDERGROUND[key])) {
+            v = c.UNDERGROUND[key];
+        }
         if (typeof v === 'number' && isFinite(v)) return v;
         return (REC_GAME_DEF[key] != null) ? REC_GAME_DEF[key] : def;
     }
@@ -6604,7 +6609,12 @@
     // ============ 预测数据（来自 pokecatch-guanxing v2.6.2，与游戏当前数据一致） ============
       var DROP_ENCOUNTERS = {
         houndoominite: [
-          { region: 'sinnoh', chapter: 52, label: '神奥·湿地徽章' }
+          { region: 'johto', chapter: 22, label: '城都·广播塔' },
+          { region: 'sinnoh', chapter: 52, label: '神奥·湿地徽章' },
+          { region: 'kalos', chapter: 88, label: '卡洛斯·战斗徽章' },
+          { region: 'kalos', chapter: 90, label: '卡洛斯·电压徽章' },
+          { region: 'kalos', chapter: 92, label: '卡洛斯·超能徽章' },
+          { region: 'kalos', chapter: 95, label: '卡洛斯·冠军之路' }
         ],
         tyranitarite: [
           { region: 'johto', chapter: 30, label: '城都·白银山' },
@@ -6694,7 +6704,7 @@
         audinite: "差不多娃娃", aerodactylite: "化石翼龙", steelixite: "大钢蛇",
         sablenite: "勾魂眼"
       };
-      var WEATHER_CN = { night: "夜晚", day: "白天", rain: "下雨", storm: "暴风雨", sun: "晴天", fog: "雾", snow: "雪", blizzard: "暴风雪", gale: "强风", sand: "沙暴", ash: "火山灰", breeze: "微风" };
+      var WEATHER_CN = { night: "夜晚", day: "白天", rain: "下雨", storm: "暴风雨", sun: "晴天", fog: "雾", snow: "雪", blizzard: "暴风雪", gale: "强风", sand: "沙暴", ash: "火山灰", breeze: "微风", psyche: "精神场地" };
       var PLACE_CN = {
         "Forêt de Jade": "常磐森林", "Route 1": "1号道路", "Route 2": "2号道路",
         "Route 3": "3号道路", "Route 9": "9号道路", "Route 12-13": "12/13号道路",
@@ -6725,9 +6735,9 @@
         "kalos|Badge Végétal": 89
       };
       var REGION_CN = { kanto: '关都', johto: '城都', hoenn: '丰缘', sinnoh: '神奥', unova: '合众', kalos: '卡洛斯' };
-      var WX_PLACES = {"Lac Colère":{"ch":20,"name":"Lac Colère","bg":"lake","indoor":false,"forced":["storm"],"V":{"rain":3.0,"storm":1.0},"B":{"rain":7.0,"snow":1.0,"storm":2.0}},"Parc Safari":{"ch":4,"name":"Parc Safari","bg":"forest","indoor":false,"forced":null,"V":{"rain":3.0,"storm":0.5},"B":{"rain":8.0,"storm":2.0}},"Route 1":{"ch":0,"name":"Route 1","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"storm":0.5},"B":{"rain":7.0,"storm":1.5}},"Route 110":{"ch":33,"name":"Route 110","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"sun":2.0,"storm":0.5},"B":{"rain":6.0,"sun":6.0,"storm":2.0}},"Route 114":{"ch":35,"name":"Route 114","bg":"mountain","indoor":false,"forced":null,"V":{"sun":1.0,"rain":2.0,"storm":0.5},"B":{"sun":3.0,"rain":5.0,"storm":1.5}},"Route 12-13":{"ch":4,"name":"Route 12-13","bg":"lake","indoor":false,"forced":null,"V":{"rain":3.0,"storm":1.0},"B":{"rain":8.0,"storm":2.0}},"Route 120":{"ch":37,"name":"Route 120","bg":"forest","indoor":false,"forced":null,"V":{"rain":3.0,"sun":1.0,"storm":0.5},"B":{"rain":15.0,"sun":5.0,"storm":4.5}},"Route 124":{"ch":39,"name":"Route 124","bg":"pier","indoor":false,"forced":null,"V":{"rain":3.0,"sun":1.0,"storm":1.0},"B":{"rain":6.0,"sun":5.0,"storm":1.5}},"Route 2":{"ch":0,"name":"Route 2","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"storm":0.5},"B":{"rain":7.0,"storm":1.5}},"Route 216":{"ch":55,"name":"Route 216","bg":"mountain","indoor":false,"forced":null,"V":{"snow":8.0,"blizzard":1.0},"B":{"snow":16.0,"blizzard":17.0}},"Route 217":{"ch":55,"name":"Route 217","bg":"mountain","indoor":false,"forced":null,"V":{"blizzard":6.0,"snow":2.0},"B":{"snow":16.0,"blizzard":17.0}},"Sommet du Mont Mémoria":{"ch":38,"name":"Sommet du Mont Mémoria","bg":"mountain","indoor":false,"forced":null,"V":{"fog":3.0,"rain":1.0,"snow":1.0},"B":{"rain":8.0,"sun":5.0,"storm":2.0,"fog":3.0,"snow":1.0}},"Tour Maîtrise":{"ch":89,"name":"Tour Maîtrise","bg":"town","indoor":false,"forced":null,"V":{"rain":2.0,"sun":1.0},"B":{"sun":7.0,"rain":4.0,"storm":1.0}},"hoenn:Grotte Granite":{"ch":32,"name":"Grotte Granite","bg":"cave","indoor":false,"forced":null,"V":null,"B":{"rain":5.0,"sun":3.0,"storm":1.5}},"hoenn:Route 101":{"ch":31,"name":"Route 101","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"sun":2.0,"storm":0.5},"B":{"rain":8.0,"sun":8.0,"storm":2.0}},"hoenn:Route 104":{"ch":31,"name":"Route 104","bg":"beach","indoor":false,"forced":null,"V":{"sun":3.0,"rain":1.0,"storm":0.5},"B":{"rain":8.0,"sun":8.0,"storm":2.0}},"hoenn:Route 112":{"ch":34,"name":"Route 112","bg":"mountain","indoor":false,"forced":null,"V":{"sun":2.0,"rain":1.0,"storm":0.5},"B":{"rain":4.0,"sun":7.0,"storm":1.5,"ash":4.0}},"hoenn:Route 119":{"ch":37,"name":"Route 119","bg":"forest","indoor":false,"forced":null,"V":{"rain":4.0,"storm":1.5,"sun":0.5},"B":{"rain":15.0,"sun":5.0,"storm":4.5}},"hoenn:Routes 102-103":{"ch":31,"name":"Routes 102-103","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"sun":2.0,"storm":0.5},"B":{"rain":8.0,"sun":8.0,"storm":2.0}},"hoenn:Sommet du Mont Mémoria":{"ch":38,"name":"Sommet du Mont Mémoria","bg":"mountain","indoor":false,"forced":null,"V":{"fog":3.0,"rain":1.0,"snow":1.0},"B":{"rain":8.0,"sun":5.0,"storm":2.0,"fog":3.0,"snow":1.0}},"johto:Parc Naturel":{"ch":17,"name":"Parc Naturel","bg":"forest","indoor":false,"forced":null,"V":{"rain":3.0,"storm":0.5},"B":{"rain":7.0,"storm":1.5}},"johto:Phare d'Oliville":{"ch":19,"name":"Phare d'Oliville","bg":"town","indoor":true,"forced":null,"V":{"rain":2.0},"B":{"rain":2.0,"storm":0.5}},"johto:Route 33":{"ch":15,"name":"Route 33","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"storm":0.5},"B":{"rain":4.0,"storm":1.0}},"johto:Route 42":{"ch":20,"name":"Route 42","bg":"mountain","indoor":false,"forced":["storm"],"V":{"rain":2.0,"snow":1.0,"storm":0.5},"B":{"rain":7.0,"snow":1.0,"storm":2.0}},"kanto:Forêt de Jade":{"ch":0,"name":"Forêt de Jade","bg":"forest","indoor":false,"forced":null,"V":{"rain":3.0,"storm":0.5},"B":{"rain":7.0,"storm":1.5}},"kanto:Pont Pépite":{"ch":1,"name":"Pont Pépite","bg":"lake","indoor":false,"forced":null,"V":{"rain":3.0,"storm":1.0},"B":{"rain":7.0,"snow":1.0,"storm":2.0}},"kanto:Route 1":{"ch":0,"name":"Route 1","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"storm":0.5},"B":{"rain":7.0,"storm":1.5}},"kanto:Route 3":{"ch":1,"name":"Route 3","bg":"mountain","indoor":false,"forced":null,"V":{"rain":2.0,"snow":1.0,"storm":0.5},"B":{"rain":7.0,"snow":1.0,"storm":2.0}},"kanto:Route 9":{"ch":3,"name":"Route 9","bg":"mountain","indoor":false,"forced":null,"V":{"rain":2.0,"snow":1.0,"storm":0.5},"B":{"rain":8.0,"snow":2.0,"storm":2.0}},"kanto:Tour Pokémon":{"ch":4,"name":"Tour Pokémon","bg":"cave","indoor":false,"forced":null,"V":null,"B":{"rain":8.0,"storm":2.0}},"sinnoh:Pré de Floraville":{"ch":49,"name":"Pré de Floraville","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"sun":1.0,"storm":0.5},"B":{"rain":16.0,"sun":4.75,"storm":5.0}},"sinnoh:Route 209":{"ch":51,"name":"Route 209","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"sun":1.0,"storm":0.5},"B":{"rain":10.0,"sun":2.0,"storm":1.0,"fog":1.0}},"sinnoh:Square Paisible":{"ch":50,"name":"Square Paisible","bg":"town","indoor":false,"forced":null,"V":{"rain":2.0,"sun":0.5},"B":{"rain":8.0,"sun":2.5,"snow":4.0,"storm":1.5}}};
-      var WX_TRANSLATE = {"rain":["snow"],"storm":["rain","snow"],"snow":["rain","blizzard"],"sun":[],"sand":[],"ash":[],"fog":[],"blizzard":["snow","rain"],"breeze":[],"gale":[]};
-      var WX_TYPES = {"rain":{"daylight":false},"storm":{"daylight":false},"sun":{"daylight":true},"sand":{"daylight":false},"snow":{"daylight":false},"ash":{"daylight":false},"fog":{"daylight":false},"blizzard":{"daylight":false},"breeze":{"daylight":false},"gale":{"daylight":false}};
+      var WX_PLACES = {"Lac Colère":{"ch":20,"name":"Lac Colère","bg":"lake","indoor":false,"forced":null,"V":{"rain":3.0,"storm":1.0},"B":{"rain":7.0,"snow":1.0,"storm":2.0}},"Parc Safari":{"ch":4,"name":"Parc Safari","bg":"forest","indoor":false,"forced":null,"V":{"rain":3.0,"storm":0.5},"B":{"rain":8.0,"storm":2.0}},"Route 1":{"ch":0,"name":"Route 1","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"storm":0.5},"B":{"rain":7.0,"storm":1.5}},"Route 110":{"ch":33,"name":"Route 110","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"sun":2.0,"storm":0.5},"B":{"rain":6.0,"sun":6.0,"storm":2.0}},"Route 114":{"ch":35,"name":"Route 114","bg":"mountain","indoor":false,"forced":null,"V":{"sun":1.0,"rain":2.0,"storm":0.5},"B":{"sun":3.0,"rain":5.0,"storm":1.5}},"Route 12-13":{"ch":4,"name":"Route 12-13","bg":"lake","indoor":false,"forced":null,"V":{"rain":3.0,"storm":1.0},"B":{"rain":8.0,"storm":2.0}},"Route 120":{"ch":37,"name":"Route 120","bg":"forest","indoor":false,"forced":null,"V":{"rain":3.0,"sun":1.0,"storm":0.5},"B":{"rain":15.0,"sun":5.0,"storm":4.5}},"Route 124":{"ch":39,"name":"Route 124","bg":"pier","indoor":false,"forced":null,"V":{"rain":3.0,"sun":1.0,"storm":1.0},"B":{"rain":6.0,"sun":5.0,"storm":1.5}},"Route 2":{"ch":0,"name":"Route 2","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"storm":0.5},"B":{"rain":7.0,"storm":1.5}},"Route 216":{"ch":55,"name":"Route 216","bg":"mountain","indoor":false,"forced":null,"V":{"snow":8.0,"blizzard":1.0},"B":{"snow":16.0,"blizzard":17.0}},"Route 217":{"ch":55,"name":"Route 217","bg":"mountain","indoor":false,"forced":null,"V":{"blizzard":6.0,"snow":2.0},"B":{"snow":16.0,"blizzard":17.0}},"Sommet du Mont Mémoria":{"ch":38,"name":"Sommet du Mont Mémoria","bg":"mountain","indoor":false,"forced":null,"V":{"fog":3.0,"rain":1.0,"snow":1.0},"B":{"rain":8.0,"sun":5.0,"storm":2.0,"fog":3.0,"snow":1.0}},"Tour Maîtrise":{"ch":89,"name":"Tour Maîtrise","bg":"town","indoor":true,"forced":null,"V":{"rain":2.0,"sun":1.0},"B":{"sun":7.0,"rain":4.0,"storm":1.0}},"hoenn:Grotte Granite":{"ch":32,"name":"Grotte Granite","bg":"cave","indoor":true,"forced":null,"V":null,"B":{"rain":5.0,"sun":3.0,"storm":1.5}},"hoenn:Route 101":{"ch":31,"name":"Route 101","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"sun":2.0,"storm":0.5},"B":{"rain":8.0,"sun":8.0,"storm":2.0}},"hoenn:Route 104":{"ch":31,"name":"Route 104","bg":"beach","indoor":false,"forced":null,"V":{"sun":3.0,"rain":1.0,"storm":0.5},"B":{"rain":8.0,"sun":8.0,"storm":2.0}},"hoenn:Route 112":{"ch":34,"name":"Route 112","bg":"mountain","indoor":false,"forced":null,"V":{"sun":2.0,"rain":1.0,"storm":0.5},"B":{"rain":4.0,"sun":7.0,"storm":1.5,"ash":4.0}},"hoenn:Route 119":{"ch":37,"name":"Route 119","bg":"forest","indoor":false,"forced":null,"V":{"rain":4.0,"storm":1.5,"sun":0.5},"B":{"rain":15.0,"sun":5.0,"storm":4.5}},"hoenn:Routes 102-103":{"ch":31,"name":"Routes 102-103","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"sun":2.0,"storm":0.5},"B":{"rain":8.0,"sun":8.0,"storm":2.0}},"hoenn:Sommet du Mont Mémoria":{"ch":38,"name":"Sommet du Mont Mémoria","bg":"mountain","indoor":false,"forced":null,"V":{"fog":3.0,"rain":1.0,"snow":1.0},"B":{"rain":8.0,"sun":5.0,"storm":2.0,"fog":3.0,"snow":1.0}},"johto:Parc Naturel":{"ch":17,"name":"Parc Naturel","bg":"forest","indoor":false,"forced":null,"V":{"rain":3.0,"storm":0.5},"B":{"rain":7.0,"storm":1.5}},"johto:Phare d'Oliville":{"ch":19,"name":"Phare d'Oliville","bg":"town","indoor":true,"forced":null,"V":{"rain":2.0},"B":{"rain":2.0,"storm":0.5}},"johto:Route 33":{"ch":15,"name":"Route 33","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"storm":0.5},"B":{"rain":6.0,"storm":1.5}},"johto:Route 42":{"ch":20,"name":"Route 42","bg":"mountain","indoor":false,"forced":null,"V":{"rain":2.0,"snow":1.0,"storm":0.5},"B":{"rain":7.0,"snow":1.0,"storm":2.0}},"kanto:Forêt de Jade":{"ch":0,"name":"Forêt de Jade","bg":"forest","indoor":false,"forced":null,"V":{"rain":3.0,"storm":0.5},"B":{"rain":7.0,"storm":1.5}},"kanto:Pont Pépite":{"ch":1,"name":"Pont Pépite","bg":"lake","indoor":false,"forced":null,"V":{"rain":3.0,"storm":1.0},"B":{"rain":7.0,"snow":1.0,"storm":2.0}},"kanto:Route 1":{"ch":0,"name":"Route 1","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"storm":0.5},"B":{"rain":7.0,"storm":1.5}},"kanto:Route 3":{"ch":1,"name":"Route 3","bg":"mountain","indoor":false,"forced":null,"V":{"rain":2.0,"snow":1.0,"storm":0.5},"B":{"rain":7.0,"snow":1.0,"storm":2.0}},"kanto:Route 9":{"ch":3,"name":"Route 9","bg":"mountain","indoor":false,"forced":null,"V":{"rain":2.0,"snow":1.0,"storm":0.5},"B":{"rain":8.0,"snow":2.0,"storm":2.0}},"kanto:Tour Pokémon":{"ch":4,"name":"Tour Pokémon","bg":"cave","indoor":true,"forced":null,"V":null,"B":{"rain":8.0,"storm":2.0}},"sinnoh:Pré de Floraville":{"ch":49,"name":"Pré de Floraville","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"sun":1.0,"storm":0.5},"B":{"rain":16.0,"sun":4.75,"storm":5.0}},"sinnoh:Route 209":{"ch":51,"name":"Route 209","bg":"prairie","indoor":false,"forced":null,"V":{"rain":2.0,"sun":1.0,"storm":0.5},"B":{"rain":12.0,"sun":3.0,"storm":1.5,"fog":1.0}},"sinnoh:Square Paisible":{"ch":50,"name":"Square Paisible","bg":"town","indoor":false,"forced":null,"V":{"rain":2.0,"sun":0.5},"B":{"rain":8.0,"sun":2.5,"snow":4.0,"storm":1.5}}};
+      var WX_TRANSLATE = {"rain":["snow"],"storm":["rain","snow"],"snow":["rain","blizzard"],"sun":[],"sand":[],"ash":[],"fog":[],"blizzard":["snow","rain"],"breeze":[],"gale":[],"psyche":[]};
+      var WX_TYPES = {"rain":{"daylight":false},"storm":{"daylight":false},"sun":{"daylight":true},"sand":{"daylight":false},"snow":{"daylight":false},"ash":{"daylight":false},"fog":{"daylight":false},"blizzard":{"daylight":false},"breeze":{"daylight":false},"gale":{"daylight":false},"psyche":{"daylight":false}};
 
     var GEODE_KEYS = ['aerodactylite', 'steelixite', 'sablenite'];
 
@@ -10857,7 +10867,16 @@
     function megaOn(key, slot) {
         var n = 0;
         while (n < 16 && wHash('mraid:' + key + '|' + (slot - n)) < MEGA_EVENT) n++;
-        return n % 2 === 1;
+        if (n % 2 === 1) return true;
+        // 2026-12 线上包 MegaChapters：when 为 rain / snow 的章节 Boss 还会在对应地点
+        // 随机天气命中时开启（游戏内部 P(st,ze) = WEATHER.roll(node,ze) === st.when）
+        for (var bi = 0; bi < BOSSES.length; bi++) {
+            var b = BOSSES[bi];
+            if (b.key !== key || (b.when !== 'rain' && b.when !== 'snow')) continue;
+            var place = b.at && b.at.length === 1 ? b.at[0] : '';
+            if (place && WX_PLACES[place] && wxAt(place, slot) === b.when) return true;
+        }
+        return false;
     }
     function slotNow() { return Math.floor(Date.now() / SLOT_MS); }
     function todayWindows(key) {
