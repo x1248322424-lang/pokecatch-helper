@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.7.1
+// @version      2.7.2
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -639,7 +639,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.7.1';
+    var SCRIPT_VERSION = '2.7.2';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -11871,7 +11871,7 @@
     //   · 浮动面板与内嵌面板各自持有独立 ui 映射；事件处理时用 recWithUi 切换上下文，渲染通过 renderTeam() 同时刷新两者
     // ================================================================
     var recPanelUi = null;   // 浮动面板 ui（mount 时记录）
-    var recEmbed = { host: null, root: null, ui: null, key: '', opts: null, open: false, folded: false, watchStarted: false, mo: null, poll: 0, lastHookAt: 0, skip: false };
+    var recEmbed = { host: null, root: null, ui: null, key: '', opts: null, open: false, folded: false, watchStarted: false, mo: null, poll: 0, lastHookAt: 0, skip: false, live: false };
     var REC_EMBED_HOST_ID = 'pc-evt-rec-embed';
     var REC_EMBED_CSS = [
             ':host{all:initial;display:block;width:100%}',
@@ -11904,6 +11904,10 @@
             '.rec-pred-pct{font-size:12px;font-weight:700;color:var(--accent);white-space:nowrap;font-variant-numeric:tabular-nums}',
             '.rec-pred-bar{height:4px;border-radius:999px;background:rgba(255,255,255,.06);overflow:hidden}',
             '.rec-pred-bar>i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--ok));transition:width .25s ease}',
+            '.rec-pred-pct.ok{color:var(--ok)}',
+            '.rec-pred-pct.warn{color:var(--warn)}',
+            '.rec-pred-bar>i.ok{background:linear-gradient(90deg,#3fb37f,#4fd598)}',
+            '.rec-pred-bar>i.warn{background:linear-gradient(90deg,#d99a45,#f0b45b)}',
             '.rec-note{font-size:10.5px;color:var(--muted);margin:0 0 6px;padding:5px 8px;border-radius:var(--r-sm);border:1px solid var(--line);background:rgba(255,255,255,.02);line-height:1.5}',
             '.rec-note.rec-excl{color:#f2c88b;border-color:var(--warn-line);background:var(--warn-soft);padding:5px 8px}',
             '.rec-note.rec-excl b{color:#ffe0b0}',
@@ -12464,7 +12468,19 @@
             if (subReset) subReset.textContent = '读取中';
         }
         if ((!wasOpen || force) && !recApplyState.busy) recEmbedRender();
+        else if (recEmbed.live) {
+            try { recEmbedLiveTick(); } catch (eLv) { recEmbed.live = false; }
+        }
     }
+    // 调试 / 测试钩子：手动驱动一次内嵌面板轮询（真实环境由 600ms setInterval 调用）
+    try {
+        var recEmbedHost = typeof window !== 'undefined' && window ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+        if (recEmbedHost) {
+            recEmbedHost.__pcRecEmbed = {
+                tick: function (force) { try { recEmbedTick(!!force); return !!recEmbed.live; } catch (e) { return false; } }
+            };
+        }
+    } catch (eRecHost) { /* ignore */ }
 
     // 内嵌块 HTML：按 609205 参考脚本的单行头部重做（标题 + 档位/策略/勾选/重新配队/收起；第二行预测百分比 + 进度条）
     // 只保留核心路径：默认看到标题、预测条、摘要、推荐卡片与一键应用；模拟详情/优先级/候选池/规则收进折叠「更多」
@@ -14051,7 +14067,8 @@
         if (pool.length < 2) return;
         var store = recUgPickStore[key] = {
             state: 'run', best: null, evals: 0, score: 0, startedAt: Date.now(), dead: false, real: false,
-            robust: null, baseRobust: null, baseScore: 0
+            robust: null, baseRobust: null, baseScore: 0,
+            total: Math.max(1, (1 + basePicked.length * pool.length) * REC_UG_PICK_SEEDS.length + 7)
         };
         var baseKeys = {};
         basePicked.forEach(function (r) { baseKeys[recUgPickRowKey(r)] = 1; });
@@ -14241,6 +14258,7 @@
                 state: st.state, evals: st.evals || 0, score: st.score || 0,
                 robust: (st.robust != null && isFinite(st.robust)) ? st.robust : null,
                 baseRobust: (st.baseRobust != null && isFinite(st.baseRobust)) ? st.baseRobust : null,
+                total: st.total || 0,
                 refined: !!(st.best && st.best.length)
             };
         } catch (e) { return null; }
@@ -14414,7 +14432,14 @@
             var occNxKey = null;
             try { if (save && save.under && save.under.next) occNxKey = save.under.next[ugOccN - 1]; } catch (eNx) { occNxKey = null; }
             var occNx = occNxKey ? recUgThemeInfo(occNxKey) : null;
-            fc.kind = 'floor'; fc.hidePred = true; fc.realSim = true; fc.fallback = false; fc.noCache = true;
+            fc.kind = 'floor'; fc.hidePred = false; fc.realSim = true; fc.fallback = false; fc.noCache = true;
+            var occAchBase = Math.max(0, num(ugOccAct.floor, 0));
+            var occAchTgt = Math.max(1, num(occMax, 1));
+            var occAchPct = Math.max(0, Math.min(100, occAchBase / occAchTgt * 100));
+            fc.predLabel = '目标达成进度 · ' + occState + ' ' + Math.round(occAchBase) + ' 层 / 目标 F' + occAchTgt;
+            fc.predPct = occAchPct.toFixed(1) + '%';
+            fc.predFill = occAchPct;
+            fc.predTone = occAchBase >= occAchTgt - 1e-9 ? 'ok' : 'warn';
             fc.title = '神奥地下通道 · ' + occSlotZh + '（' + occTh[1] + '）· ' + occState + ' · 起点 F' + ugOccAct.from;
             fc.noteHtml = '已排除 今日出战 <b>' + occEx.usedCount + '</b> · 远征 <b>' + occEx.tripCount + '</b> · 起点 <b>F' + ugOccAct.from + '</b>' +
                 (ugOccAct.done ? (ugOccAct.recalled ? ' · 已召回，奖励待领取' : ' · 已完成，奖励待领取') : ' · 本队正在远征');
@@ -14440,7 +14465,7 @@
             var thInfo = recUgThemeInfo(thKey) || REC_UG_THEMES[0];
             var layer = (win && win.layer) || null;
             if (!layer) { try { layer = recLayerPredict(setup, picked, tier, save, 'underground', false); } catch (eL) { layer = null; } }
-            fc.kind = 'floor'; fc.hidePred = true;
+            fc.kind = 'floor'; fc.hidePred = false;
             fc.title = '神奥地下通道 · 队伍' + slotN + '（' + thInfo[1] + '）· 从 F' + start + ' 出发' + recTag;
             var tripTxt = '';
             if (ex.trips && ex.trips.length) {
@@ -14455,10 +14480,20 @@
                 (tripTxt ? hEsc(tripTxt) : '');
             fc.noteClass = 'rec-excl';
             if (!layer || layer.pending) {
-                fc.pending = true;
-                fc.metricsHtml = (layer && layer.phase === 'seed')
-                    ? '读取游戏种子中…'
-                    : ('模拟中 ' + (layer && layer.done || 0) + '/' + ((layer && layer.runs) || REC_UG_SIM_RUNS) + ' 局');
+                fc.pending = true; fc.live = true;
+                var ugPd = Math.max(0, num(layer && layer.done, 0));
+                var ugPr = Math.max(1, num(layer && layer.runs, REC_UG_SIM_RUNS));
+                if (layer && layer.phase === 'seed') {
+                    fc.predLabel = '配队测算中 · 读取本次种子';
+                    fc.predPct = '…';
+                    fc.predFill = 4;
+                    fc.metricsHtml = '读取游戏种子中…';
+                } else {
+                    fc.predLabel = '配队测算中 · 游戏引擎模拟';
+                    fc.predPct = ugPd + '/' + ugPr;
+                    fc.predFill = Math.max(0, Math.min(100, ugPd / ugPr * 100));
+                    fc.metricsHtml = '模拟中 ' + ugPd + '/' + ugPr + ' 局';
+                }
             } else {
                 fc.realSim = layer.source === 'game';
                 fc.fallback = layer.source !== 'game';
@@ -14499,8 +14534,23 @@
                         '<div class="rec-formula">' + layer.runs + ' 局 · ' + (layer.source === 'game' ? '游戏引擎' : '本地模拟') + ' · 目标 F' + layer.targetFloor + '</div>' +
                         fallbackHtml(layer);
                 }
+                var ugAchHasStable = (stableFloor != null && isFinite(stableFloor));
+                var ugAchBase = ugAchHasStable ? stableFloor : num(layer.meanFloor, 0);
+                var ugAchTgt = Math.max(1, num(layer.targetFloor, 1));
+                var ugAchPct = Math.max(0, Math.min(100, ugAchBase / ugAchTgt * 100));
+                fc.predLabel = '目标达成进度 · ' + (ugAchHasStable ? '稳定可达 ' : '可达 ') + Math.round(ugAchBase) + ' 层 / 目标 F' + ugAchTgt;
+                fc.predPct = ugAchPct.toFixed(1) + '%';
+                fc.predFill = ugAchPct;
+                fc.predTone = ugAchBase >= ugAchTgt - 1e-9 ? 'ok' : 'warn';
                 try {
                     if (ugPickSt && ugPickSt.state === 'run') {
+                        var ugPkEv = Math.max(0, num(ugPickSt.evals, 0));
+                        var ugPkTot = Math.max(1, num(ugPickSt.total, 0));
+                        fc.live = true;
+                        fc.predLabel = '配队择优中 · 稳定强度评估';
+                        fc.predPct = ugPkEv + (ugPickSt.total ? '/' + Math.round(ugPkTot) : ' 组');
+                        fc.predFill = Math.max(2, Math.min(96, ugPkEv / ugPkTot * 100));
+                        fc.predTone = '';
                         fc.metricsHtml += '<div class="rec-formula">后台按稳定强度择优中…（同强度再挑当前种子手气，完成后自动更新推荐阵容）</div>';
                         fc.noCache = true;
                     } else if (plan && plan.ugPickRefined) {
@@ -14515,10 +14565,11 @@
             var cMax = recClampInt(st.candyMaxFloor, 20, 500, 500);
             var layerC = (win && win.layer) || null;
             if (!layerC) { try { layerC = recLayerPredict(setup, picked, tier, save, 'candy', false); } catch (eC) { layerC = null; } }
-            fc.kind = 'floor'; fc.hidePred = true;
+            fc.kind = 'floor'; fc.hidePred = false;
             fc.title = '糖果工厂 · 今日属性「' + (REC_TYPES[cIdx] || '—') + '」· 上限 F' + cMax +
                 (layerC && layerC.startFloor > 1 ? ' · 从进行中 F' + layerC.startFloor + ' 起' : '') + recTag;
             if (!layerC) {
+                fc.hidePred = true;
                 fc.metricsHtml = '暂无可用的糖果工厂预测数据';
             } else {
                 fc.fallback = layerC.source !== 'game';
@@ -14529,15 +14580,23 @@
                     '经验糖果 XL/特大 <b>' + num(layerC.xl, 0).toFixed(1) + '/' + num(layerC.big, 0).toFixed(1) + '</b>' +
                     '<div class="rec-formula">' + layerC.runs + ' 局 · ' + (layerC.source === 'game' ? '游戏层生成器' : '本地模拟') + '</div>' +
                     fallbackHtml(layerC);
+                var cAchBase = num(layerC.meanFloor, 0);
+                var cAchTgt = Math.max(1, num(layerC.targetFloor, cMax));
+                var cAchPct = Math.max(0, Math.min(100, cAchBase / cAchTgt * 100));
+                fc.predLabel = '目标达成进度 · 期望 ' + cAchBase.toFixed(1) + ' 层 / 目标 F' + cAchTgt;
+                fc.predPct = cAchPct.toFixed(1) + '%';
+                fc.predFill = cAchPct;
+                fc.predTone = cAchBase >= cAchTgt - 1e-9 ? 'ok' : 'warn';
                 if (layerC.fallbackNote) fc.noCache = true;
             }
         } else if (mk === 'tower' && st.towerSub === 'climb' && picked.length) {
             var tMax = recClampInt(st.towerMaxFloor, 50, 500, 500);
             var layerT = (win && win.layer) || null;
             if (!layerT) { try { layerT = recLayerPredict(setup, picked, tier, save, 'tower', false); } catch (eT) { layerT = null; } }
-            fc.kind = 'floor'; fc.hidePred = true;
+            fc.kind = 'floor'; fc.hidePred = false;
             fc.title = '对战塔冲层 · 上限 F' + tMax + (layerT && layerT.startFloor > 1 ? ' · 从进行中 F' + layerT.startFloor + ' 起' : '') + recTag;
             if (!layerT) {
+                fc.hidePred = true;
                 fc.metricsHtml = '暂无可用的对战塔预测数据';
             } else {
                 fc.fallback = layerT.source !== 'game';
@@ -14547,6 +14606,13 @@
                     '推荐 <b>' + picked.length + '/' + teamSize + '</b> 只' +
                     '<div class="rec-formula">' + layerT.runs + ' 局 · ' + (layerT.source === 'game' ? '游戏层生成器' : '本地模拟') + '</div>' +
                     fallbackHtml(layerT);
+                var tAchBase = num(layerT.meanFloor, 0);
+                var tAchTgt = Math.max(1, num(layerT.targetFloor, tMax));
+                var tAchPct = Math.max(0, Math.min(100, tAchBase / tAchTgt * 100));
+                fc.predLabel = '目标达成进度 · 期望 ' + tAchBase.toFixed(1) + ' 层 / 目标 F' + tAchTgt;
+                fc.predPct = tAchPct.toFixed(1) + '%';
+                fc.predFill = tAchPct;
+                fc.predTone = tAchBase >= tAchTgt - 1e-9 ? 'ok' : 'warn';
                 if (layerT.fallbackNote) fc.noCache = true;
             }
         } else {
@@ -14587,10 +14653,12 @@
                 if (usedTodayF >= perDayF) parts.push('<span style="color:#ffcf5c">今日攻击次数已用完</span>');
             } else if (win && win.ok && win.pending) {
                 fc.pending = true;
+                var wnPd = Math.max(0, num(win.pendingDone, 0));
+                var wnPr = Math.max(1, num(win.pendingRuns, REC_UG_SIM_RUNS));
                 fc.predLabel = '正在用游戏引擎重新模拟…';
-                fc.predPct = '…';
-                fc.predFill = 0;
-                parts.push('正在按当前参数模拟 <b>' + (win.pendingDone || 0) + '/' + (win.pendingRuns || REC_UG_SIM_RUNS) + '</b> 局');
+                fc.predPct = wnPd + '/' + wnPr;
+                fc.predFill = Math.max(0, Math.min(100, wnPd / wnPr * 100));
+                parts.push('正在按当前参数模拟 <b>' + wnPd + '/' + wnPr + '</b> 局');
                 parts.push('完成后自动更新胜率 / 目标达成率');
             } else if (win && win.ok) {
                 var wp = Math.max(0, Math.min(100, num(win.p, 0) * 100));
@@ -14634,7 +14702,7 @@
         var segBox = root.getElementById('recStratSeg');
         var v = recLastView;
         var txt = '读取中', noteHtml = '', noteShow = false, metTxt = '—', warnHtml = '';
-        var predLabelTxt = '测算中', predPctTxt = '—', predFill = 0, hidePred = false;
+        var predLabelTxt = '测算中', predPctTxt = '—', predFill = 0, hidePred = false, predTone = '', anyLive = false;
         if (v && v.setup) {
             var mode = v.setup.mode || {};
             var tgt = v.setup.target || {};
@@ -14650,6 +14718,8 @@
                 predLabelTxt = fc.predLabel || '';
                 predPctTxt = fc.predPct || '—';
                 predFill = num(fc.predFill, 0);
+                predTone = fc.predTone || '';
+                anyLive = !!(fc.live || fc.pending);
                 if (fc.noteHtml) { noteHtml = fc.noteHtml; noteShow = true; }
             } else {
                 txt = (mode.name || v.setup.modeKey || '配队') + ' · ' + (tgt.name || '—');
@@ -14701,17 +14771,85 @@
         if (predBox && predBox.style) predBox.style.display = hidePred ? 'none' : '';
         if (!hidePred) {
             if (predLabel) predLabel.textContent = predLabelTxt;
-            if (predPct) predPct.textContent = predPctTxt;
-            if (predBar && predBar.style) predBar.style.width = predFill.toFixed(1) + '%';
+            if (predPct) {
+                predPct.textContent = predPctTxt;
+                try { predPct.className = 'rec-pred-pct' + (predTone ? ' ' + predTone : ''); } catch (ePT) { /* ignore */ }
+            }
+            if (predBar && predBar.style) {
+                predBar.style.width = predFill.toFixed(1) + '%';
+                try { predBar.className = predTone || ''; } catch (ePB) { /* ignore */ }
+            }
         }
+        recEmbed.live = anyLive;
         if (warn) {
             if (warn.style) warn.style.display = warnHtml ? '' : 'none';
             warn.innerHTML = warnHtml;
         }
     }
 
+    // 配队测算进行中的轻量进度探针（地下通道：读取种子 → 12 局异步模拟 → 后台稳定强度择优）
+    function recEmbedLiveProbe() {
+        var v = recLastView;
+        if (!v || !v.setup || v.setup.modeKey !== 'underground') return null;
+        var picked = (v.plan && v.plan.picked) || [];
+        if (!picked.length) return null;
+        var setup = v.setup, tier = v.tier, save = v.save;
+        var rStart = recUgResolveStart(save, setup);
+        var thKey = (setup.ugResolved && setup.ugResolved.themeKey) || (recUgThemeInfo(setup.opts && setup.opts.ugTheme) || REC_UG_THEMES[0])[0];
+        var store = null;
+        try { store = recUgRealSim(setup, picked, thKey, rStart.start, tier, save); } catch (eS) { store = null; }
+        if (store && store.state === 'run') {
+            if (store.phase === 'seed') {
+                return { label: '配队测算中 · 读取本次种子', pct: '…', fill: 4, metrics: '读取游戏种子中…' };
+            }
+            var dn = (store.results || []).length, rn = Math.max(1, num(store.planned, REC_UG_SIM_RUNS));
+            return {
+                label: '配队测算中 · 游戏引擎模拟', pct: dn + '/' + rn,
+                fill: Math.max(0, Math.min(100, dn / rn * 100)),
+                metrics: '模拟中 ' + dn + '/' + rn + ' 局'
+            };
+        }
+        var pick = null;
+        try { pick = recUgPickStatus(setup, (v.plan && v.plan.rows) || [], tier, save); } catch (eP) { pick = null; }
+        if (pick && pick.state === 'run') {
+            var ev = Math.max(0, num(pick.evals, 0));
+            var tot = Math.max(1, num(pick.total, 0));
+            return {
+                label: '配队择优中 · 稳定强度评估',
+                pct: ev + (pick.total ? '/' + Math.round(tot) : ' 组'),
+                fill: Math.max(2, Math.min(96, ev / tot * 100))
+            };
+        }
+        return { finished: true };
+    }
+    // 轮询只刷新进度条与进度文案（不整块重绘，避免打断悬停 / 详情）；全部算完后触发一次完整渲染
+    function recEmbedLiveTick() {
+        if (!recEmbed.root || !recEmbed.root.getElementById) return;
+        var pr = recEmbedLiveProbe();
+        if (!pr) { recEmbed.live = false; return; }
+        if (pr.finished) { recEmbed.live = false; recEmbedRender(); return; }
+        var root = recEmbed.root;
+        var box = root.getElementById('recEvtPred');
+        var label = root.getElementById('recEvtPredLabel');
+        var pct = root.getElementById('recEvtPredPct');
+        var bar = root.getElementById('recEvtPredBar');
+        var metrics = root.getElementById('recEvtMetrics');
+        if (box && box.style) box.style.display = '';
+        if (label) label.textContent = pr.label;
+        if (pct) {
+            pct.textContent = pr.pct;
+            try { pct.className = 'rec-pred-pct'; } catch (ePC) { /* ignore */ }
+        }
+        if (bar && bar.style) {
+            bar.style.width = Math.max(0, Math.min(100, num(pr.fill, 0))).toFixed(1) + '%';
+            try { bar.className = ''; } catch (eBR) { /* ignore */ }
+        }
+        if (metrics && pr.metrics != null) metrics.innerHTML = pr.metrics;
+    }
+
     function recEmbedRender() {
         if (!recEmbed.ui || !recEmbed.open) return;
+        recEmbed.live = false;
         try {
             recWithUi(recEmbed.ui, function () {
                 renderTeamFor();
