@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.5.21
+// @version      2.7.1
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -639,7 +639,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.5.21';
+    var SCRIPT_VERSION = '2.7.1';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -11541,33 +11541,46 @@
         ui.predList.innerHTML = html;
     }
 
-    // ---------------------------------------------------------------- 交易页：重复闪光高亮
-    // 在交易页（交换板 / 我的报价 / 选择给出或接收的宝可梦弹窗 / 右侧详情抽屉 / 交易确认弹窗）里，
-    // 给「重复闪光」的宝可梦加高亮与「重复」角标：
-    //   · .ot-box.give（你拿出去交换的闪光）：同种闪光在同一归属地区已拥有 ≥2 只（送走一只还剩一只）
-    //   · .ot-box.get （对方给出的闪光）：你已拥有同种闪光（收到会算重复 / 只加经验）
+    // ---------------------------------------------------------------- 交易页：重复高亮（闪光 / 普通）
+    // 在交易页（交换板 / 我的报价 / 选择交出或想要的宝可梦弹窗 / 右侧详情抽屉 / 交易确认弹窗）里，
+    // 给「重复」的宝可梦加高亮与「重复」角标：
+    //   · .ot-box.give（你拿出去交换的）：同种、同闪光状态、同归属地区 ≥ 2 只（送走一只还有备份）
+    //   · .ot-box.get （对方给出 / 可选的）：你已拥有同种、同闪光状态的宝可梦（收到只算重复）
+    // 闪光重复用金色高亮（tr-dup-shiny），普通重复用蓝色高亮（tr-dup-norm）。
     // 数据只读 sealMod.Game.S（内存中的背包与寄养屋），不修改任何游戏数据，只给 DOM 加类与角标。
     var tradeDup = { mo: null, poll: 0, timer: 0, style: null, installed: false, active: false };
     var TRADE_DUP_CSS = [
         '.ot-box.tr-dup-shiny{outline:2px solid #ffb300!important;outline-offset:1px!important;',
         'box-shadow:0 0 0 2px rgba(255,179,0,.28),0 0 10px rgba(255,179,0,.5)!important;}',
+        '.ot-box.tr-dup-norm{outline:2px solid #4cc3ff!important;outline-offset:1px!important;',
+        'box-shadow:0 0 0 2px rgba(76,195,255,.26),0 0 10px rgba(76,195,255,.45)!important;}',
         '.ot-box.tr-dup-shiny>.tr-dup-tag{position:absolute;left:0;right:0;bottom:0;height:12px;line-height:12px;text-align:center;',
         'font-size:9px;font-weight:700;letter-spacing:.5px;color:#3a2400;background:linear-gradient(180deg,#ffe082,#ffb300);',
         'white-space:nowrap;pointer-events:none;z-index:5;}',
+        '.ot-box.tr-dup-norm>.tr-dup-tag{position:absolute;left:0;right:0;bottom:0;height:12px;line-height:12px;text-align:center;',
+        'font-size:9px;font-weight:700;letter-spacing:.5px;color:#05263a;background:linear-gradient(180deg,#b9ecff,#4cc3ff);',
+        'white-space:nowrap;pointer-events:none;z-index:5;}',
         '.ot-cell.tr-dup-shiny,.ot-tile.tr-dup-shiny{outline:2px solid #ffb300!important;outline-offset:1px!important;',
-        'box-shadow:0 0 0 2px rgba(255,179,0,.22),0 0 12px rgba(255,179,0,.35)!important;}',
+        'box-shadow:inset 0 0 0 2px rgba(255,179,0,.35),0 0 12px rgba(255,179,0,.4)!important;}',
+        '.ot-cell.tr-dup-norm,.ot-tile.tr-dup-norm{outline:2px solid #4cc3ff!important;outline-offset:1px!important;',
+        'box-shadow:inset 0 0 0 2px rgba(76,195,255,.35),0 0 12px rgba(76,195,255,.35)!important;}',
         '.ot-grow.tr-dup-shiny{background:linear-gradient(90deg,rgba(255,179,0,.20),rgba(255,179,0,0))!important;box-shadow:inset 2px 0 0 #ffb300!important;}',
+        '.ot-grow.tr-dup-norm{background:linear-gradient(90deg,rgba(76,195,255,.18),rgba(76,195,255,0))!important;box-shadow:inset 2px 0 0 #4cc3ff!important;}',
         '.ot-grow .tr-dup-rowtag{display:inline-block;align-self:flex-start;margin-top:1px;padding:0 4px;height:14px;line-height:14px;font-size:9px;font-weight:700;',
-        'color:#3a2400;background:linear-gradient(180deg,#ffe082,#ffb300);border-radius:7px;white-space:nowrap;}'
+        'border-radius:7px;white-space:nowrap;}',
+        '.ot-grow.tr-dup-shiny .tr-dup-rowtag{color:#3a2400;background:linear-gradient(180deg,#ffe082,#ffb300);}',
+        '.ot-grow.tr-dup-norm .tr-dup-rowtag{color:#05263a;background:linear-gradient(180deg,#b9ecff,#4cc3ff);}'
     ].join('');
 
     function tradeDupGame() {
         try { return sealMod && sealMod.Game ? sealMod.Game : null; } catch (e) { return null; }
     }
 
-    // 读取自己当前的闪光宝可梦（背包 + 寄养屋），返回重复判定表：
-    //   own[id]     = 拥有至少一只该种闪光（接收侧 → 重复）
-    //   giveDup[id] = 同种闪光在同一归属地区 ≥ 2 只（给出侧 → 还有备份，可放心交换）
+    // 读取自己当前的宝可梦（背包 + 寄养屋），按「种类 + 闪光 / 普通」分别返回重复判定表：
+    //   own[id]         = 拥有至少一只该种闪光（接收侧 → 重复闪光）
+    //   giveDup[id]     = 同种闪光在同一归属地区 ≥ 2 只（给出侧 → 还有备份，可放心交换）
+    //   ownNorm[id]     = 拥有至少一只该种普通（接收侧 → 重复）
+    //   giveDupNorm[id] = 同种普通在同一归属地区 ≥ 2 只（给出侧 → 还有备份，可放心交换）
     function tradeDupAnalyze() {
         var G = tradeDupGame();
         if (!G) return null;
@@ -11575,7 +11588,7 @@
         try { S = G.S || null; } catch (e) { S = null; }
         if (!S) return null;
         var list = [];
-        var add = function (m) { if (m && m.shiny && m.id != null) list.push(m); };
+        var add = function (m) { if (m && m.id != null) list.push(m); };
         try { if (Array.isArray(S.mons)) S.mons.forEach(add); } catch (e) { /* ignore */ }
         try {
             var pen = typeof G.pension === 'function' ? G.pension() : null;
@@ -11590,18 +11603,21 @@
             } catch (e) { /* ignore */ }
             return String(m.reg == null ? '' : m.reg);
         };
-        var own = {}, bucket = {};
+        var own = {}, giveDup = {}, ownNorm = {}, giveDupNorm = {}, bucket = {};
         list.forEach(function (m) {
             var id = String(m.id);
-            own[id] = true;
-            var h = id + '|' + homeOf(m);
+            var sh = !!m.shiny;
+            if (sh) own[id] = true; else ownNorm[id] = true;
+            var h = id + '|' + homeOf(m) + '|' + (sh ? 's' : 'n');
             bucket[h] = (bucket[h] || 0) + 1;
         });
-        var giveDup = {};
         Object.keys(bucket).forEach(function (h) {
-            if (bucket[h] >= 2) giveDup[h.split('|')[0]] = true;
+            if (bucket[h] < 2) return;
+            var parts = h.split('|');
+            if (parts[2] === 's') giveDup[parts[0]] = true;
+            else giveDupNorm[parts[0]] = true;
         });
-        return { own: own, giveDup: giveDup };
+        return { own: own, giveDup: giveDup, ownNorm: ownNorm, giveDupNorm: giveDupNorm };
     }
 
     function tradeDupVisible() {
@@ -11662,21 +11678,26 @@
             var m = /assets\/pokemon\/(?:art\/)?(shiny\/)?(?:still\/)?(\d+)\.(?:png|gif|webp)/.exec(src);
             if (!m) return null;
             var shiny = !!m[1] || !!(box.querySelector && box.querySelector('.shiny-ico'));
-            if (!shiny) return null;
-            return { id: m[2], get: isGet, give: isGive };
+            return { id: m[2], get: isGet, give: isGive, shiny: shiny };
         } catch (e) { return null; }
     }
 
-    function tradeDupSetBox(box, on, tip) {
+    function tradeDupCls(shiny) { return shiny ? 'tr-dup-shiny' : 'tr-dup-norm'; }
+
+    function tradeDupSetBox(box, on, tip, shiny) {
         try {
+            var cls = tradeDupCls(!!shiny), other = tradeDupCls(!shiny);
+            if (box.classList.contains(other)) box.classList.remove(other);
             if (on) {
-                if (!box.classList.contains('tr-dup-shiny')) box.classList.add('tr-dup-shiny');
-                if (box.querySelector && !box.querySelector('.tr-dup-tag')) {
+                if (!box.classList.contains(cls)) box.classList.add(cls);
+                var cur = box.querySelector ? box.querySelector('.tr-dup-tag') : null;
+                if (cur) { cur.textContent = '重复'; if (tip) cur.title = tip; }
+                else {
                     var tag = tradeDupMakeTag('tr-dup-tag', '重复', tip);
                     if (tag && box.appendChild) box.appendChild(tag);
                 }
             } else {
-                if (box.classList.contains('tr-dup-shiny')) box.classList.remove('tr-dup-shiny');
+                if (box.classList.contains(cls)) box.classList.remove(cls);
                 if (box.querySelector) {
                     var old = box.querySelector('.tr-dup-tag');
                     if (old && old.parentNode && old.parentNode.removeChild) old.parentNode.removeChild(old);
@@ -11686,20 +11707,26 @@
         } catch (e) { /* ignore */ }
     }
 
-    function tradeDupToggleCls(el, on) {
+    function tradeDupToggleCls(el, on, shiny) {
         try {
-            if (on) { if (!el.classList.contains('tr-dup-shiny')) el.classList.add('tr-dup-shiny'); }
-            else if (el.classList.contains('tr-dup-shiny')) el.classList.remove('tr-dup-shiny');
+            var cls = tradeDupCls(!!shiny), other = tradeDupCls(!shiny);
+            if (el.classList.contains(other)) el.classList.remove(other);
+            if (on) { if (!el.classList.contains(cls)) el.classList.add(cls); }
+            else if (el.classList.contains(cls)) el.classList.remove(cls);
         } catch (e) { /* ignore */ }
     }
 
-    function tradeDupSetRow(row, on) {
-        tradeDupToggleCls(row, on);
+    function tradeDupSetRow(row, on, shiny) {
+        tradeDupToggleCls(row, on, shiny);
         try {
             var host = row.querySelector ? row.querySelector('.ot-grow-n') : null;
+            var label = shiny ? '重复闪光' : '重复';
+            var tip = shiny ? '重复闪光：你还有同种闪光，可放心用于交换' : '重复：你还有同种宝可梦，可放心用于交换';
             if (on) {
-                if (host && !host.querySelector('.tr-dup-tag')) {
-                    var tag = tradeDupMakeTag('tr-dup-tag tr-dup-rowtag', '重复闪光', '重复闪光：你还有同种闪光，可放心用于交换');
+                var cur = host && host.querySelector ? host.querySelector('.tr-dup-tag') : null;
+                if (cur) { cur.textContent = label; cur.title = tip; }
+                else if (host && host.querySelector) {
+                    var tag = tradeDupMakeTag('tr-dup-tag tr-dup-rowtag', label, tip);
                     if (tag && host.appendChild) host.appendChild(tag);
                 }
             } else if (host && host.querySelector) {
@@ -11708,6 +11735,13 @@
                 else if (old && old.remove) old.remove();
             }
         } catch (e) { /* ignore */ }
+    }
+
+    function tradeDupMarked(child) {
+        if (!child || !child.classList) return null;
+        if (child.classList.contains('tr-dup-shiny')) return true;
+        if (child.classList.contains('tr-dup-norm')) return false;
+        return null;
     }
 
     function tradeDupScan() {
@@ -11723,33 +11757,40 @@
             for (var bi = 0; bi < boxes.length; bi++) {
                 var box = boxes[bi];
                 var info = tradeDupBoxInfo(box);
-                var dup = false, tip = '';
+                var dup = false, tip = '', shiny = false;
                 if (info) {
+                    shiny = !!info.shiny;
                     if (info.get) {
-                        dup = !!snap.own[info.id];
-                        if (dup) tip = '重复闪光：你已拥有该闪光，再获得只算重复';
+                        dup = !!(shiny ? snap.own[info.id] : snap.ownNorm[info.id]);
+                        if (dup) tip = shiny ? '重复闪光：你已拥有该闪光，再获得只算重复' : '重复：你已拥有该宝可梦，再获得只加经验';
                     } else if (info.give) {
-                        dup = !!snap.giveDup[info.id];
-                        if (dup) tip = '重复闪光：你还有同种闪光，可放心用于交换';
+                        dup = !!(shiny ? snap.giveDup[info.id] : snap.giveDupNorm[info.id]);
+                        if (dup) tip = shiny ? '重复闪光：你还有同种闪光，可放心用于交换' : '重复：你还有同种宝可梦，可放心用于交换';
                     }
                 }
-                tradeDupSetBox(box, dup, tip);
+                tradeDupSetBox(box, dup, tip, shiny);
             }
             var cells = [];
             try { cells = root.querySelectorAll('.ot-cell, .ot-tile'); } catch (e) { cells = []; }
             for (var ci = 0; ci < cells.length; ci++) {
                 var cel = cells[ci];
-                var has = false;
-                try { has = !!(cel.querySelector && cel.querySelector('.ot-box.tr-dup-shiny')); } catch (e) { has = false; }
-                tradeDupToggleCls(cel, has);
+                var has = false, celShiny = false;
+                try {
+                    var marked = cel.querySelector ? (cel.querySelector('.ot-box.tr-dup-shiny') || cel.querySelector('.ot-box.tr-dup-norm')) : null;
+                    if (marked) { has = true; celShiny = marked.classList.contains('tr-dup-shiny'); }
+                } catch (e) { has = false; }
+                tradeDupToggleCls(cel, has, celShiny);
             }
             var rows = [];
             try { rows = root.querySelectorAll('.ot-grow'); } catch (e) { rows = []; }
             for (var gi = 0; gi < rows.length; gi++) {
                 var row = rows[gi];
-                var rhas = false;
-                try { rhas = !!(row.querySelector && row.querySelector('.ot-box.tr-dup-shiny')); } catch (e) { rhas = false; }
-                tradeDupSetRow(row, rhas);
+                var rhas = false, rshiny = false;
+                try {
+                    var rmarked = row.querySelector ? (row.querySelector('.ot-box.tr-dup-shiny') || row.querySelector('.ot-box.tr-dup-norm')) : null;
+                    if (rmarked) { rhas = true; rshiny = rmarked.classList.contains('tr-dup-shiny'); }
+                } catch (e) { rhas = false; }
+                tradeDupSetRow(row, rhas, rshiny);
             }
         }
         tradeDup.active = true;
@@ -11760,9 +11801,12 @@
         for (var i = 0; i < roots.length; i++) {
             var root = roots[i];
             var marks = [];
-            try { marks = root.querySelectorAll('.tr-dup-shiny'); } catch (e) { marks = []; }
+            try { marks = root.querySelectorAll('.tr-dup-shiny, .tr-dup-norm'); } catch (e) { marks = []; }
             for (var j = 0; j < marks.length; j++) {
-                try { marks[j].classList.remove('tr-dup-shiny'); } catch (e) { /* ignore */ }
+                try {
+                    marks[j].classList.remove('tr-dup-shiny');
+                    marks[j].classList.remove('tr-dup-norm');
+                } catch (e) { /* ignore */ }
             }
             var tags = [];
             try { tags = root.querySelectorAll('.tr-dup-tag'); } catch (e) { tags = []; }
@@ -15324,7 +15368,7 @@
             '        <div class="enc-spinfo" id="shinyInfo"></div>',
             '        <div class="sec-h"><span class="sec-title">' + secIco('ui/shiny-charm.png') + '交易页提示</span></div>',
             '        <div class="swrow" id="swrowTradeDup">',
-            '          <span class="lab">高亮重复闪光<small>交易页标出重复与已有的闪光</small></span>',
+            '          <span class="lab">高亮重复宝可梦<small>交易页标出重复与已有的闪光 / 普通宝可梦</small></span>',
             '          <label class="sw" title="交易页重复闪光高亮开关"><input type="checkbox" id="tradeDupOn"><span class="sl"></span></label>',
             '        </div>',
             '      </div>',
