@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.0
+// @version      2.8.1
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -63,12 +63,12 @@
      *
      * [掉落] 可运行时修改的字段：
      *   Mega.DROPS[i].rate            野生 Mega 石掉率（各石原始 1% / 1.5% / 3%）
-     *   CONFIG.MEGA_STONES.RATE       至高晶洞开出 Mega 石（原始 10%）
+     *   CONFIG.UNDERGROUND.MEGA_STONES.RATE  至高晶洞开出 Mega 石（原始 10%；旧版小包在 CONFIG.MEGA_STONES.RATE）
      *   CONFIG.MEGA_CHAPTER.GEM       章节 Boss 掉 Mega 石（原始 3%）；条目自带 gem 时被覆盖
      *   MegaChapters.RAIDS[i].gem     单个章节 Boss 的掉率覆盖（缺省用 MEGA_CHAPTER.GEM）；设 1 = 必掉
      *                                  判定：fixedRoll(boss, 1) < (RAIDS[i].gem ?? CONFIG.MEGA_CHAPTER.GEM)
      *   CONFIG.MEGA_CHAPTER.SHINY     章节 Boss 异色概率（原始 10%）
-     *   CONFIG.UNDERGROUND.LOOT.LOOT_MULT   全局掉落倍率（原始 1.2；同时放大金币/碎片数量与额外掷骰概率）
+     *   CONFIG.UNDERGROUND.LOOT_MULT        全局掉落倍率（原始 1.2；旧版在 CONFIG.UNDERGROUND.LOOT.LOOT_MULT）
      *   CONFIG.UNDERGROUND.LOOT.WALL_ROLLS  每层墙壁掉落掷骰次数（原始 2）
      *   CONFIG.UNDERGROUND.LOOT.GUARD_ROLLS 每 GUARD_EVERY 层守卫掉落掷骰次数（原始 2）
      *   CONFIG.UNDERGROUND.LOOT.ITEMS[i].w[] 各物品在 7 个深度段的权重（含晶洞 geode0~4、化石、石板、糖果…）
@@ -445,6 +445,14 @@
     };
     var TASTE_BASE_FALLBACK = 9.037700438144583; // TASTES.BASE() 约值（仅游戏未提供 BASE 时回退）
 
+    // 游戏原版数值兜底：CONFIG 未截获或游戏改版把字段挪走/改名读不到时，界面「原版」一栏用它显示，
+    // 同时避免出现「原版 ?%」「原版 ×?」这类占位符（线上包 2026-12-31 核对值）
+    var GAME_ORIG = {
+        geodePct: 10, chapterPct: 3, chapterShinyPct: 10,
+        roamPct: 4, worldPct: 1, raidPct: 1, raidPity: 150, chromaPct: 1,
+        ugLootMult: 1.2, ugWallRolls: 2, ugGuardRolls: 2
+    };
+
     var CAP_PRESET = {
         bonus: 255, max: 1, legend: 255,
         roamPct: 100, worldPct: 100, raidPct: 100, raidPity: 2, chromaPct: 100,
@@ -641,7 +649,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.0';
+    var SCRIPT_VERSION = '2.8.1';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -7065,6 +7073,18 @@
         } catch (e) { /* ignore */ }
     }
 
+    // 不同游戏版本里 MEGA_STONES 的位置：
+    //   旧版：CONFIG.MEGA_STONES { KEYS, RATE, ... }
+    //   2026-12 线上包起：CONFIG.UNDERGROUND.MEGA_STONES { KEYS, RATE, PITY }
+    function megaStonesOf(c) {
+        try {
+            if (!c) return null;
+            if (c.UNDERGROUND && c.UNDERGROUND.MEGA_STONES && typeof c.UNDERGROUND.MEGA_STONES === 'object') return c.UNDERGROUND.MEGA_STONES;
+            if (c.MEGA_STONES && typeof c.MEGA_STONES === 'object') return c.MEGA_STONES;
+        } catch (e) { /* ignore */ }
+        return null;
+    }
+
     function captureConfig(obj) {
         cfg = obj;
         base = {};
@@ -7081,19 +7101,23 @@
         // 野生异色（闪光）基础概率
         if (typeof obj.SHINY_RATE === 'number') base.shinyRate = obj.SHINY_RATE;
 
-        // 掉落相关原始值
-        if (obj.MEGA_STONES && typeof obj.MEGA_STONES.RATE === 'number') {
-            base.megaStonesRate = obj.MEGA_STONES.RATE;
+        // 掉落相关原始值（MEGA_STONES 旧版在顶层，新版移到 UNDERGROUND.MEGA_STONES）
+        var megaStonesCfg = megaStonesOf(obj);
+        if (megaStonesCfg && typeof megaStonesCfg.RATE === 'number') {
+            base.megaStonesRate = megaStonesCfg.RATE;
         }
         if (obj.MEGA_CHAPTER) {
             if (typeof obj.MEGA_CHAPTER.GEM === 'number') base.megaChapterGem = obj.MEGA_CHAPTER.GEM;
             if (typeof obj.MEGA_CHAPTER.SHINY === 'number') base.megaChapterShiny = obj.MEGA_CHAPTER.SHINY;
         }
-        // 地下通道掉落原始值（UNDERGROUND.LOOT）
+        // 地下通道掉落原始值：LOOT_MULT 旧版在 UNDERGROUND.LOOT.LOOT_MULT，新版移到 UNDERGROUND.LOOT_MULT
         base.lootItems = [];
+        if (obj.UNDERGROUND && typeof obj.UNDERGROUND.LOOT_MULT === 'number') {
+            base.ugLootMult = obj.UNDERGROUND.LOOT_MULT;
+        }
         var loot = obj.UNDERGROUND && obj.UNDERGROUND.LOOT;
         if (loot) {
-            if (typeof loot.LOOT_MULT === 'number') base.ugLootMult = loot.LOOT_MULT;
+            if (base.ugLootMult === undefined && typeof loot.LOOT_MULT === 'number') base.ugLootMult = loot.LOOT_MULT;
             if (typeof loot.WALL_ROLLS === 'number') base.ugWallRolls = loot.WALL_ROLLS;
             if (typeof loot.GUARD_ROLLS === 'number') base.ugGuardRolls = loot.GUARD_ROLLS;
             if (Array.isArray(loot.ITEMS)) {
@@ -10656,10 +10680,14 @@
         // ---------- 掉落 ----------
         var dropOn = !!state.dropOn;
 
-        if (cfg.MEGA_STONES && base && base.megaStonesRate !== undefined) {
-            cfg.MEGA_STONES.RATE = dropOn
-                ? clamp01(num(state.geodePct, DEFAULTS.geodePct) / 100)
-                : base.megaStonesRate;
+        var msCfg = megaStonesOf(cfg);
+        if (msCfg && base) {
+            if (base.megaStonesRate === undefined && typeof msCfg.RATE === 'number') base.megaStonesRate = msCfg.RATE;
+            if (base.megaStonesRate !== undefined) {
+                msCfg.RATE = dropOn
+                    ? clamp01(num(state.geodePct, DEFAULTS.geodePct) / 100)
+                    : base.megaStonesRate;
+            }
         }
         if (cfg.MEGA_CHAPTER && base) {
             if (base.megaChapterGem !== undefined) {
@@ -10698,16 +10726,22 @@
             } catch (e) { /* ignore */ }
         }
         // 地下通道掉落：全局倍率 / 掷骰次数 / 各物品权重倍率
-        if (base && cfg.UNDERGROUND && cfg.UNDERGROUND.LOOT) {
-            var L = cfg.UNDERGROUND.LOOT;
-            if (base.ugLootMult !== undefined) {
-                L.LOOT_MULT = dropOn ? Math.max(0, num(state.ugLootMult, base.ugLootMult)) : base.ugLootMult;
+        if (base && cfg.UNDERGROUND) {
+            var UG = cfg.UNDERGROUND;
+            var L = UG.LOOT;
+            // 全局倍率：新版在 UNDERGROUND.LOOT_MULT，旧版在 UNDERGROUND.LOOT.LOOT_MULT
+            var lmOwner = (typeof UG.LOOT_MULT === 'number') ? UG : (L && typeof L.LOOT_MULT === 'number' ? L : null);
+            if (lmOwner) {
+                if (base.ugLootMult === undefined) base.ugLootMult = lmOwner.LOOT_MULT;
+                lmOwner.LOOT_MULT = dropOn ? Math.max(0, num(state.ugLootMult, base.ugLootMult)) : base.ugLootMult;
             }
-            if (base.ugWallRolls !== undefined) {
-                L.WALL_ROLLS = dropOn ? Math.min(999, Math.max(0, Math.round(num(state.ugWallRolls, base.ugWallRolls)))) : base.ugWallRolls;
-            }
-            if (base.ugGuardRolls !== undefined) {
-                L.GUARD_ROLLS = dropOn ? Math.min(999, Math.max(0, Math.round(num(state.ugGuardRolls, base.ugGuardRolls)))) : base.ugGuardRolls;
+            if (L) {
+                if (base.ugWallRolls !== undefined) {
+                    L.WALL_ROLLS = dropOn ? Math.min(999, Math.max(0, Math.round(num(state.ugWallRolls, base.ugWallRolls)))) : base.ugWallRolls;
+                }
+                if (base.ugGuardRolls !== undefined) {
+                    L.GUARD_ROLLS = dropOn ? Math.min(999, Math.max(0, Math.round(num(state.ugGuardRolls, base.ugGuardRolls)))) : base.ugGuardRolls;
+                }
             }
         }
         if (base && base.lootItems && base.lootItems.length) {
@@ -11737,8 +11771,10 @@
         return clamp01((state.dropOn ? num(state.chapterPct, DEFAULTS.chapterPct) : DEFAULTS.chapterPct) / 100);
     }
     function geodeDropRate() {
-        if (cfg && cfg.MEGA_STONES && typeof cfg.MEGA_STONES.RATE === 'number') return clamp01(cfg.MEGA_STONES.RATE);
-        return state.dropOn ? clamp01(num(state.geodePct, DEFAULTS.geodePct) / 100) : clamp01(DEFAULTS.geodePct / 100);
+        var msCfg = megaStonesOf(cfg);
+        if (msCfg && typeof msCfg.RATE === 'number') return clamp01(msCfg.RATE);
+        var orig = base && base.megaStonesRate != null ? base.megaStonesRate : GAME_ORIG.geodePct / 100;
+        return state.dropOn ? clamp01(num(state.geodePct, DEFAULTS.geodePct) / 100) : clamp01(orig);
     }
     function dropPct(rate) {
         if (!(rate > 0)) return '0%';
@@ -18324,17 +18360,18 @@
                 ui.xpInfo.textContent = '当前：每级击倒 ' + xc.XP_WINS_PER_LEVEL + ' 次 · 升级经验倍率 ' + xc.XP_SCALE
                     + '（XP_SCALE 同时缩放所有途径的升级门槛）。官方新版：重复捕获/家族经验按等级差与进化阶段另算（倍率项不走击倒数）；借用中的宝可梦不获得经验；联盟训练家经验加成仅在地区图鉴未完成时生效。';
             }
-            if (ui.ovGeodeRate) ui.ovGeodeRate.textContent = pctText(base.megaStonesRate);
-            if (ui.ovChapterRate) ui.ovChapterRate.textContent = pctText(base.megaChapterGem);
-            if (ui.ovChapterShiny) ui.ovChapterShiny.textContent = pctText(base.megaChapterShiny);
-            if (ui.ovRoam) ui.ovRoam.textContent = pctText(base.roamCatch);
-            if (ui.ovWorld) ui.ovWorld.textContent = pctText(base.worldCatch);
-            if (ui.ovRaid) ui.ovRaid.textContent = pctText(base.raidCatch);
-            if (ui.ovPity) ui.ovPity.textContent = base.raidPity == null ? '?' : String(base.raidPity);
-            if (ui.ovChroma) ui.ovChroma.textContent = pctText(base.chromaCatch);
-            if (ui.ovUgLoot) ui.ovUgLoot.textContent = base.ugLootMult == null ? '?' : String(base.ugLootMult);
-            if (ui.ovUgWall) ui.ovUgWall.textContent = base.ugWallRolls == null ? '?' : String(base.ugWallRolls);
-            if (ui.ovUgGuard) ui.ovUgGuard.textContent = base.ugGuardRolls == null ? '?' : String(base.ugGuardRolls);
+            // 读不到时退回游戏原版常量，不显示「原版 ?」
+            if (ui.ovGeodeRate) ui.ovGeodeRate.textContent = pctText(base.megaStonesRate != null ? base.megaStonesRate : GAME_ORIG.geodePct / 100);
+            if (ui.ovChapterRate) ui.ovChapterRate.textContent = pctText(base.megaChapterGem != null ? base.megaChapterGem : GAME_ORIG.chapterPct / 100);
+            if (ui.ovChapterShiny) ui.ovChapterShiny.textContent = pctText(base.megaChapterShiny != null ? base.megaChapterShiny : GAME_ORIG.chapterShinyPct / 100);
+            if (ui.ovRoam) ui.ovRoam.textContent = pctText(base.roamCatch != null ? base.roamCatch : GAME_ORIG.roamPct / 100);
+            if (ui.ovWorld) ui.ovWorld.textContent = pctText(base.worldCatch != null ? base.worldCatch : GAME_ORIG.worldPct / 100);
+            if (ui.ovRaid) ui.ovRaid.textContent = pctText(base.raidCatch != null ? base.raidCatch : GAME_ORIG.raidPct / 100);
+            if (ui.ovPity) ui.ovPity.textContent = String(base.raidPity != null ? base.raidPity : GAME_ORIG.raidPity);
+            if (ui.ovChroma) ui.ovChroma.textContent = pctText(base.chromaCatch != null ? base.chromaCatch : GAME_ORIG.chromaPct / 100);
+            if (ui.ovUgLoot) ui.ovUgLoot.textContent = String(base.ugLootMult != null ? base.ugLootMult : GAME_ORIG.ugLootMult);
+            if (ui.ovUgWall) ui.ovUgWall.textContent = String(base.ugWallRolls != null ? base.ugWallRolls : GAME_ORIG.ugWallRolls);
+            if (ui.ovUgGuard) ui.ovUgGuard.textContent = String(base.ugGuardRolls != null ? base.ugGuardRolls : GAME_ORIG.ugGuardRolls);
             if (ui.ovWild && baseDropRates) {
                 var vals = [];
                 baseDropRates.forEach(function (r) {
