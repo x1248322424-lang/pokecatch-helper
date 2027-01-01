@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.16
+// @version      2.8.17
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -648,7 +648,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.16';
+    var SCRIPT_VERSION = '2.8.17';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -12032,6 +12032,38 @@
         }
         return t + '（' + (WEATHER_CN[key] || key) + '）';
     }
+    // 从游戏 STORY.CHAPTERS[ch].steps 构造目标地点的完整节点（含 climate / bg / ch 等），
+    // 以便直接调用游戏 WEATHER.current / WEATHER.hours，避免用内置 WX_PLACES 近似表误报。
+    function predWxNodeForJob(job) {
+        var story = sealMod && sealMod.STORY;
+        var chapters = story && story.CHAPTERS;
+        var ch = Number(job && job.chapter);
+        if (!chapters || !isFinite(ch) || !chapters[ch] || !Array.isArray(chapters[ch].steps)) return null;
+        var cands = [];
+        if (job && job.raw) cands.push(job.raw);
+        if (job && Array.isArray(job.places)) cands = cands.concat(job.places);
+        var names = cands.map(function (x) { return predPlaceNorm(predPlacePlain(x)); }).filter(Boolean);
+        if (!names.length) return null;
+        var steps = chapters[ch].steps;
+        for (var i = 0; i < names.length; i++) {
+            for (var j = 0; j < steps.length; j++) {
+                var st = steps[j];
+                if (!st || typeof st.name !== 'string') continue;
+                if (predPlaceNorm(st.name) === names[i]) return Object.assign({}, st, { ch: ch });
+            }
+        }
+        return null;
+    }
+    function wxGameCur(job) {
+        var node = predWxNodeForJob(job);
+        var wxMod = null;
+        try { wxMod = sealMod && sealMod.WEATHER ? sealMod.WEATHER : null; } catch (eW) { wxMod = null; }
+        if (!node || !wxMod || typeof wxMod.current !== 'function') return { has: false, key: null };
+        try {
+            var k = wxMod.current(node);
+            return { has: (k !== undefined), key: (k === undefined ? null : k) };
+        } catch (eC) { return { has: false, key: null }; }
+    }
     function predDetectWeather(job, det) {
         var when = job && job.when ? String(job.when) : '';
         if (!when) return { ok: true, warn: false, type: 'none', text: '无天气 / 时段要求' };
@@ -12064,7 +12096,7 @@
         var key = predWxKey(placeRaw);
         var wxMod = null;
         try { wxMod = sealMod && sealMod.WEATHER ? sealMod.WEATHER : null; } catch (eW) { wxMod = null; }
-        var node = det && det.matched && det.nodeUsable ? det.node : null;
+        var node = (det && det.matched && det.nodeUsable && det.node) ? det.node : predWxNodeForJob(job);
         var curKey = null, hasCur = false;
         if (node && wxMod && typeof wxMod.current === 'function') {
             try { curKey = wxMod.current(node); hasCur = (curKey !== undefined); } catch (eC) { hasCur = false; }
@@ -12169,9 +12201,16 @@
             var h = new Date().getHours();
             return (w === 'day') === (h >= 8 && h < 20);
         }
-        if (r.wxKey) return wxAt(r.wxKey, slotNow()) === w;
+        if (r.wxKey) {
+            var g = wxGameCur({ chapter: r.chapter, raw: r.wxKey, places: [r.wxKey] });
+            return g.has ? g.key === w : wxAt(r.wxKey, slotNow()) === w;
+        }
         if (r.alts && r.alts.length) {
-            return r.alts.some(function (a) { return !!a.raw && wxAt(a.raw, slotNow()) === w; });
+            return r.alts.some(function (a) {
+                if (!a || !a.raw) return false;
+                var ga = wxGameCur({ chapter: a.chapter != null ? a.chapter : r.chapter, raw: a.raw, places: [a.raw] });
+                return ga.has ? ga.key === w : wxAt(a.raw, slotNow()) === w;
+            });
         }
         return true;
     }
@@ -12504,6 +12543,8 @@
             predDbgHost.__pcPred = {
                 wxAt: wxAt,
                 slotNow: slotNow,
+                wxNode: predWxNodeForJob,
+                weatherCheck: predDetectWeather,
                 detect: function () { return predDetect ? { chapter: predDetect.job.chapter, done: !!predDetect.done } : null; }
             };
         }
