@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.11
+// @version      2.8.12
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -646,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.11';
+    var SCRIPT_VERSION = '2.8.12';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -8889,8 +8889,16 @@
     //   mult = 当前蛋闪倍率 / on = 闪光 && mult > 1（即新蛋会获得 sd 加成）
     // 倍率优先读游戏导出 Game.support('eggs')（与开蛋判定同一函数 cl('eggs')），
     // 读不到时按 CONFIG.PENSION.SUPPORTS.eggs.v 与百变怪等级（rank + lift 辅助加成）复算。
+    // 2026-12 线上包（两代辅助/产蛋位机制都要认）：
+    //  - 新版（有 penLay/产蛋位）：penSupports() = 辅助位（sup && !lay）；penLay() = 产蛋位（lay 标记的百变怪，只负责生蛋）；
+    //    产蛋写 sd = support('eggs')，只由辅助位里的闪光百变怪（supportOf 对非闪光百变怪返回 null）提供，与产蛋位那只是否闪光无关；
+    //    pensionDitto() 在新版返回 (penLay() || 辅助位百变怪)，即优先产蛋位，不能再用它判断是否闪光。
+    //  - 旧版（无 penLay）：产蛋写 sd 判断 Mi()?.shiny（= pensionDitto() = 辅助位第一只百变怪），support('eggs') 看 SUPPORTS.eggs.v[等级]。
+    // 统一输出：ditto=寄养屋有百变怪 / inSupport=辅助位有百变怪 / shiny=提供加成的辅助百变怪为闪光 /
+    //           mult=当前蛋闪倍率 / on=新蛋会带 sd 加成；另附 diag 诊断串。
     function hatchShinySupport() {
-        var res = { ditto: false, inSupport: false, shiny: false, on: false, mult: 1, lv: -1, source: '', diag: '' };
+        var res = { ditto: false, inSupport: false, shiny: false, on: false, mult: 1, lv: -1, source: '', diag: '',
+                    newBuild: false, lay: false, shinyLater: false, dittoCount: 0 };
         var g = hatchGame();
         var p = hatchPension();
         var P = hatchPensionCfg() || {};
@@ -8899,63 +8907,124 @@
         var dittoId = 132;
         try { if (g && g.DITTO != null && isFinite(+g.DITTO)) dittoId = +g.DITTO; } catch (e0) { /* ignore */ }
         var mons = p && Array.isArray(p.mons) ? p.mons : [];
-        var dEntry = null, dm = null;
-        // 1) 优先用游戏导出的 pensionDitto()（= 游戏内部 Mi()）：产蛋写 sd 时判断 Mi()?.shiny 用的就是它，
-        //    与游戏取的是同一函数、同一只百变怪，避免两边筛选顺序不一致时误报「非闪光」。
-        var gameDm = null, hasPensionDitto = false;
+        // 辅助位列表：优先游戏 penSupports()（新版自动排除 lay 产蛋位；旧版等于 sup 全部）
+        var helpers = null;
         try {
-            if (g && typeof g.pensionDitto === 'function') {
-                hasPensionDitto = true;
-                var gd = g.pensionDitto();
-                if (gd && typeof gd === 'object' && gd.id != null) gameDm = gd;
+            if (g && typeof g.penSupports === 'function') {
+                var hs = g.penSupports();
+                if (Array.isArray(hs)) helpers = hs;
             }
-        } catch (eG) { /* ignore */ }
-        if (gameDm && +gameDm.id === dittoId) {
-            res.ditto = true;
-            res.inSupport = true;
-            dEntry = gameDm;
-            dm = gameDm;
-        } else {
-            // 2) 回退：与游戏 $r() = mons.filter(n => n.sup) 相同的筛选，取第一只放在辅助位的百变怪
-            for (var i = 0; i < mons.length; i++) {
-                var it = mons[i];
-                if (!it) continue;
-                var mon = it.mon ? it.mon : it;
-                if (!mon || +mon.id !== dittoId) continue;
-                res.ditto = true;
-                if (it.sup) { res.inSupport = true; dEntry = it; dm = mon; break; }
+        } catch (eH) { /* ignore */ }
+        // 产蛋位（新版 lay 条目）
+        var layEntry = null, hasLayFn = false;
+        try {
+            if (g && typeof g.penLay === 'function') {
+                hasLayFn = true;
+                var lf = g.penLay();
+                if (lf && lf.mon) layEntry = lf;
+            }
+        } catch (eLf) { /* ignore */ }
+        if (!layEntry) {
+            for (var lj = 0; lj < mons.length; lj++) {
+                if (mons[lj] && mons[lj].lay) { layEntry = mons[lj]; break; }
             }
         }
-        if (!dEntry) return res;
-        res.shiny = !!dm.shiny;
-        // 辅助位可能有多只百变怪：游戏产蛋写 sd 只判断 Mi()（= 辅助位列表中 find 到的第一只百变怪）是否闪光，
-        // 若第一只非闪光、后面还有闪光百变怪，support('eggs') 仍会读出闪光那只的倍率，但新蛋实际不会带 sd。
-        // 标记 shinyLater，提示直接告诉用户把非闪光百变怪移出辅助位。
-        try {
-            var dList = [];
-            for (var li = 0; li < mons.length; li++) {
-                var le0 = mons[li];
-                if (!le0 || !le0.sup) continue;
-                var lm0 = le0.mon ? le0.mon : le0;
-                if (!lm0 || +lm0.id !== dittoId) continue;
-                dList.push(!!lm0.shiny);
+        var newBuild = !!(hasLayFn || layEntry || (g && typeof g.supportOf === 'function'));
+        res.newBuild = newBuild;
+        if (!helpers) {
+            helpers = [];
+            for (var hi = 0; hi < mons.length; hi++) {
+                var he0 = mons[hi];
+                if (!he0 || !he0.sup || he0.lay) continue;
+                helpers.push(he0);
             }
-            res.dittoCount = dList.length;
-            res.shinyLater = !res.shiny && dList.indexOf(true) >= 0;
-        } catch (eL) { /* ignore */ }
+        }
+        var layMon = (layEntry && layEntry.mon) ? layEntry.mon : null;
+        var dm = null, gameDm = null, hasPensionDitto = false;
+        if (newBuild) {
+            // 新版：辅助位（不含产蛋位）里的百变怪；闪光的那只才是 eggs 辅助提供者（supportOf 对非闪光返回 null）
+            var firstDm = null, shinyDm = null;
+            for (var i = 0; i < helpers.length; i++) {
+                var it = helpers[i];
+                var mon = it && it.mon ? it.mon : it;
+                if (!mon || +mon.id !== dittoId) continue;
+                res.ditto = true;
+                res.inSupport = true;
+                if (!firstDm) firstDm = mon;
+                if (mon.shiny) { shinyDm = mon; break; }
+            }
+            if (layMon && +layMon.id === dittoId) { res.lay = true; res.ditto = true; }
+            if (!res.ditto) {
+                for (var ai = 0; ai < mons.length; ai++) {
+                    var ae = mons[ai], am = ae && ae.mon ? ae.mon : ae;
+                    if (am && +am.id === dittoId) { res.ditto = true; break; }
+                }
+            }
+            res.inSupport = !!(firstDm);
+            dm = shinyDm || firstDm || layMon;
+            res.shiny = dm ? !!dm.shiny : false;
+        } else {
+            // 旧版：优先用游戏导出的 pensionDitto()（= 旧 Mi()：辅助位第一只百变怪）
+            try {
+                if (g && typeof g.pensionDitto === 'function') {
+                    hasPensionDitto = true;
+                    var gd = g.pensionDitto();
+                    if (gd && typeof gd === 'object' && gd.id != null) gameDm = gd;
+                }
+            } catch (eG) { /* ignore */ }
+            var dEntry = null;
+            if (gameDm && +gameDm.id === dittoId) {
+                res.ditto = true;
+                res.inSupport = true;
+                dEntry = gameDm;
+                dm = gameDm;
+            } else {
+                for (var oi = 0; oi < mons.length; oi++) {
+                    var oe = mons[oi];
+                    if (!oe) continue;
+                    var om = oe.mon ? oe.mon : oe;
+                    if (!om || +om.id !== dittoId) continue;
+                    res.ditto = true;
+                    if (oe.sup) { res.inSupport = true; dEntry = oe; dm = om; break; }
+                }
+            }
+            if (!dEntry) return res;
+            res.shiny = !!dm.shiny;
+            // 辅助位多只百变怪：旧版产蛋写 sd 只看 Mi()（辅助位第一只）是否闪光
+            try {
+                var dList = [];
+                for (var li = 0; li < mons.length; li++) {
+                    var le0 = mons[li];
+                    if (!le0 || !le0.sup) continue;
+                    var lm0 = le0.mon ? le0.mon : le0;
+                    if (!lm0 || +lm0.id !== dittoId) continue;
+                    dList.push(!!lm0.shiny);
+                }
+                res.dittoCount = dList.length;
+                res.shinyLater = !res.shiny && dList.indexOf(true) >= 0;
+            } catch (eL) { /* ignore */ }
+        }
         // 诊断串：仅在提示「未生效」时显示在面板上，便于核对存档里的真实字段
         try {
             var supTxt = [];
-            for (var di = 0; di < mons.length; di++) {
-                var de = mons[di];
-                if (!de || !de.sup) continue;
-                var dmn = de.mon ? de.mon : de;
+            for (var di = 0; di < helpers.length; di++) {
+                var de = helpers[di], dmn = de && de.mon ? de.mon : de;
                 supTxt.push((dmn && dmn.id != null ? dmn.id : '?') + ':' + (dmn ? (!!dmn.shiny) : '?'));
+            }
+            if (!hasPensionDitto) {
+                try {
+                    if (g && typeof g.pensionDitto === 'function') {
+                        hasPensionDitto = true;
+                        var gd2 = g.pensionDitto();
+                        if (gd2 && typeof gd2 === 'object' && gd2.id != null) gameDm = gd2;
+                    }
+                } catch (eG2) { /* ignore */ }
             }
             var eggSup = '';
             try { eggSup = (g && typeof g.support === 'function') ? String(g.support('eggs')) : '无'; } catch (eS) { eggSup = '读取失败'; }
             res.diag = 'pensionDitto=' + (hasPensionDitto ? (gameDm ? ((+gameDm.id) + ':' + (!!gameDm.shiny)) : 'null') : '无此接口') +
                 ' · 辅助位=[' + supTxt.join(',') + ']' +
+                (newBuild ? (' · 产蛋位=' + (layMon ? ((+layMon.id) + ':' + (!!layMon.shiny)) : '无')) : '') +
                 ' · support(\'eggs\')=' + eggSup;
         } catch (eD) { res.diag = ''; }
         var mult = 0;
@@ -8966,7 +9035,7 @@
             } catch (e1) { /* ignore */ }
         }
         var lv = -1;
-        if (!(mult > 1)) {
+        if (!(mult > 1) && dm && (!newBuild || res.shiny)) {
             var rankMax = 5;
             try {
                 var C0 = (sealMod && sealMod.CONFIG) || null;
@@ -8976,7 +9045,7 @@
             // 优先用游戏导出的 supportRank（Vl = 等级限制后 + lift，已含比克提尼等邻接加成）
             var rkGame = false;
             try {
-                if (g && typeof g.supportRank === 'function') {
+                if (g && typeof g.supportRank === 'function' && res.shiny) {
                     var rk = +g.supportRank(dm);
                     if (isFinite(rk) && rk >= 0) { lv = Math.floor(rk); rkGame = true; }
                 }
@@ -8988,9 +9057,9 @@
                 try {
                     if (S.lift && Array.isArray(S.lift.mons) && res.shiny) {
                         var liftFound = false;
-                        for (var j = 0; j < mons.length; j++) {
-                            var le = mons[j];
-                            if (!le || !le.sup) continue;
+                        for (var j = 0; j < helpers.length; j++) {
+                            var le = helpers[j];
+                            if (!le) continue;
                             var lm = le.mon ? le.mon : le;
                             if (!lm) continue;
                             if (lm.uid && dm.uid && lm.uid === dm.uid) continue;
@@ -9001,7 +9070,7 @@
                 } catch (e4) { /* ignore */ }
             }
             res.lv = lv;
-            if (v && v.length) {
+            if (v && v.length && res.shiny) {
                 if (lv < 0) lv = 0;
                 if (lv >= v.length) lv = v.length - 1;
                 var mv = +v[lv];
@@ -9284,6 +9353,13 @@
             if (next.full) out.push('⚠ 孵化器已满，需先孵出/腾出空位才会产蛋');
             if (next.bx > 0) out.push('神秘果加成：接下来 ' + next.bx + ' 颗蛋蛋闪率 ×' + ((hatchPensionCfg() || {}).SHINY_BERRY_MULT || 2));
             if (next.shinySup && next.shinySup.on) out.push('闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchMultText(next.shinySup.mult) + '（已计入下方阈值）');
+            else if (next.shinySup && next.shinySup.newBuild) {
+                if (next.shinySup.lay && !next.shinySup.inSupport) out.push('闪光百变怪辅助：未生效（辅助位没有闪光百变怪；产蛋位的百变怪只负责生蛋，不提供蛋闪加成，请把闪光百变怪放入辅助位）');
+                else if (next.shinySup.inSupport && !next.shinySup.shiny) out.push('闪光百变怪辅助：未生效（辅助位百变怪不是闪光，无蛋闪加成）');
+                else if (next.shinySup.inSupport) out.push('闪光百变怪辅助：未生效（已识别闪光百变怪，但未读取到加成倍率）');
+                else if (next.shinySup.ditto) out.push('辅助百变怪：未放入辅助位（不提供蛋闪加成）');
+                if (next.shinySup.diag) out.push('诊断：' + next.shinySup.diag);
+            }
             else if (next.shinySup && next.shinySup.inSupport && !next.shinySup.shiny) {
                 if (next.shinySup.shinyLater) out.push('闪光百变怪辅助：未生效（辅助位第一只百变怪不是闪光，闪光的那只在后面；游戏只认第一只，请把非闪光百变怪移出辅助位）');
                 else out.push('闪光百变怪辅助：未生效（辅助位百变怪不是闪光，无蛋闪加成）');
@@ -9417,6 +9493,12 @@
             var hsup = next.shinySup || null;
             if (hsup && hsup.on) {
                 out.push('<div class="ht-note">闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchEscHtml(hatchMultText(hsup.mult)) + '（已计入预测阈值）</div>');
+            } else if (hsup && hsup.newBuild) {
+                if (hsup.lay && !hsup.inSupport) out.push('<div class="ht-note">闪光百变怪辅助：未生效（辅助位没有闪光百变怪；产蛋位的百变怪只负责生蛋，不提供蛋闪加成，请把闪光百变怪放入辅助位）</div>');
+                else if (hsup.inSupport && !hsup.shiny) out.push('<div class="ht-note">闪光百变怪辅助：未生效（辅助位百变怪非闪光）</div>');
+                else if (hsup.inSupport) out.push('<div class="ht-note">闪光百变怪辅助：未生效（已识别闪光百变怪，但未读取到加成倍率）</div>');
+                else if (hsup.ditto) out.push('<div class="ht-note">辅助百变怪：未放入辅助位（不提供蛋闪加成）</div>');
+                if (hsup.diag) out.push('<div class="ht-note">诊断：' + hatchEscHtml(hsup.diag) + '</div>');
             } else if (hsup && hsup.inSupport && !hsup.shiny) {
                 if (hsup.shinyLater) out.push('<div class="ht-note">闪光百变怪辅助：未生效（辅助位第一只百变怪非闪光，闪光的那只在后面；游戏只认第一只，请把非闪光百变怪移出辅助位）</div>');
                 else out.push('<div class="ht-note">闪光百变怪辅助：未生效（辅助位百变怪非闪光）</div>');
