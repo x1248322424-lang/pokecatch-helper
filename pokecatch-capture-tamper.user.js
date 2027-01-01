@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.14
+// @version      2.8.15
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -408,6 +408,8 @@
         tasteOn: false, tasteLike: 'atk', tasteHate: '',
         // 彩色宝可方块（taste-*）增强：每次使用增加的点数（原版 1；满 25 点 = +20%），仅改写 TASTES.feed 返回的 up
         tasteBoostOn: false, tasteBoostGain: 5,
+        // 队伍 / 电脑卡片右上角显示每只宝可梦的口味与属性增减（只读展示，不改存档）
+        tasteCardOn: true,
         // 孵蛋：自动检查寄养屋孵化器，已到时间的蛋自动 openEgg → hatchEgg 并领取宝可梦
         // hatchCastSun/Rain/Snow/Normal = 飘浮泡泡 4 种形态各自的孵化开关（默认全开 = 不限制）
         hatchOn: true, hatchCastSun: true, hatchCastRain: true, hatchCastSnow: true, hatchCastNormal: true,
@@ -646,7 +648,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.14';
+    var SCRIPT_VERSION = '2.8.15';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -6979,6 +6981,7 @@
                 if (TASTE_STATS.indexOf(o.tasteLike) >= 0) out.tasteLike = o.tasteLike;
                 if (o.tasteHate === '' || TASTE_STATS.indexOf(o.tasteHate) >= 0) out.tasteHate = o.tasteHate;
                 if (typeof o.tasteBoostOn === 'boolean') out.tasteBoostOn = o.tasteBoostOn;
+                if (typeof o.tasteCardOn === 'boolean') out.tasteCardOn = o.tasteCardOn;
                 if (!(num(out.tasteBoostGain, 0) > 0)) out.tasteBoostGain = DEFAULTS.tasteBoostGain;
                 // 孵蛋
                 if (typeof o.hatchOn === 'boolean') out.hatchOn = o.hatchOn;
@@ -7311,6 +7314,7 @@
             try { recEmbedHookEventTeam(obj); } catch (eHk) { /* ignore */ }
             try { recEmbedStartWatch(); } catch (eWt) { /* ignore */ }
             try { tradeDupInstall(); } catch (eTd) { /* ignore */ }
+            try { pcTasteTagInstall(); } catch (ePt) { /* ignore */ }
             megaMod = obj.Mega;
             tasteMod = obj.TASTES || null;
             if (Array.isArray(megaMod.DROPS)) {
@@ -12861,6 +12865,213 @@
         if (tradeDupHost) tradeDupHost.__pcTradeDup = { analyze: tradeDupAnalyze, scan: tradeDupScan, refresh: tradeDupRefresh };
     } catch (e) { /* ignore */ }
 
+    // ---------------------------------------------------------------- 队伍 / 电脑卡片口味增减角标
+    // 在 #team-slots .slot.filled / #pc-grid .pc-cell（以及队伍弹窗 #evt-team / #evt-pc）
+    // 右上角显示每只宝可梦的口味与属性增减（如「辣 攻+10%」「苦 特防−20%」）。
+    // 数值直接调用游戏 TASTES.eff 计算（喜欢 +10% 起、讨厌 −20%），只读 DOM，不改存档。
+    var pcTasteTag = { mo: null, poll: 0, timer: 0, style: null, installed: false, active: false };
+    var PC_TASTE_FLAVOR = { atk: '辣', def: '酸', spa: '涩', spd: '苦', spe: '甜' };
+    var PC_TASTE_SHORT = { atk: '攻', def: '防', spa: '特攻', spd: '特防', spe: '速' };
+    var PC_TASTE_COLOR = { atk: '#ff8075', def: '#ffd75e', spa: '#69b3ff', spd: '#6de086', spe: '#ff9fd8' };
+    var PC_TASTE_SEL = [
+        '#team-slots .slot.filled[data-uid]',
+        '#team-mini.show .slot.filled[data-uid]',
+        '#pc-grid .pc-cell[data-uid]',
+        '#evt-team .slot.filled[data-uid]',
+        '#evt-pc .pc-cell[data-uid]'
+    ].join(',');
+    var PC_TASTE_CSS = [
+        '.pc-taste-tag{position:absolute;right:3px;top:3px;z-index:4;display:flex;flex-direction:column;align-items:flex-end;gap:1px;pointer-events:none;}',
+        '.pc-taste-tag span{padding:0 3px;border-radius:4px;background:rgba(10,14,28,.78);border:1px solid rgba(255,255,255,.16);',
+        'font-size:9px;line-height:1.25;font-weight:800;letter-spacing:-.2px;white-space:nowrap;text-shadow:0 1px 2px rgba(0,0,0,.9);}',
+        '.pc-taste-tag i{font-style:normal;}',
+        '.pc-taste-tag b.up{color:#7ee787;font-weight:800;}',
+        '.pc-taste-tag b.dn{color:#ff8080;font-weight:800;}',
+        '.pc-cell:has(.fav-mk)>.pc-taste-tag,.pc-cell:has(.pc-evo)>.pc-taste-tag,.slot.filled:has(.slot-buddy)>.pc-taste-tag{top:22px;}'
+    ].join('');
+
+    function pcTastePct(d) {
+        return (d > 1e-9 ? '+' : d < -1e-9 ? '−' : '') + (Math.round(Math.abs(d) * 1000) / 10) + '%';
+    }
+    function pcTasteEff(raw) {
+        var tm = (sealMod && sealMod.TASTES) || tasteMod;
+        try { if (tm && typeof tm.eff === 'function') return +tm.eff(raw); } catch (e) { /* ignore */ }
+        var tc = (sealMod && sealMod.CONFIG && sealMod.CONFIG.TASTES) || {};
+        var MAX = num(tc.MAX, REC_TASTE_DEF.MAX), CAP = num(tc.CAP, REC_TASTE_DEF.CAP), LIN = num(tc.LIN, REC_TASTE_DEF.LIN);
+        var m = Math.min(Math.max(+raw || 0, 0), MAX) / MAX;
+        return CAP * ((1 - LIN) * (1 - (1 - m) * (1 - m)) + LIN * m);
+    }
+    function pcTasteDis() {
+        var tc = (sealMod && sealMod.CONFIG && sealMod.CONFIG.TASTES) || {};
+        return num(tc.DIS0, REC_TASTE_DEF.DIS0);
+    }
+    function pcTasteMon(uid) {
+        var G = recGameRef();
+        try {
+            if (G && typeof G.getMon === 'function') {
+                var m = G.getMon(uid);
+                if (m && m.taste) return m;
+            }
+        } catch (e) { /* ignore */ }
+        try {
+            if (G && G.S && Array.isArray(G.S.mons)) {
+                for (var i = 0; i < G.S.mons.length; i++) {
+                    if (String(G.S.mons[i].uid) === String(uid) && G.S.mons[i].taste) return G.S.mons[i];
+                }
+            }
+        } catch (e) { /* ignore */ }
+        var save = readGameSave();
+        if (!save) return null;
+        var list = [].concat(Array.isArray(save.mons) ? save.mons : []);
+        if (save.pension && Array.isArray(save.pension.mons)) {
+            save.pension.mons.forEach(function (x) { if (x && x.mon) list.push(x.mon); });
+        }
+        for (var j = 0; j < list.length; j++) {
+            if (list[j] && String(list[j].uid) === String(uid) && list[j].taste) return list[j];
+        }
+        return null;
+    }
+    function pcTasteInfo(uid) {
+        if (uid == null || uid === '') return null;
+        var mon = pcTasteMon(uid);
+        var t = mon && mon.taste;
+        if (!t || !t.h || !t.up || typeof t.up !== 'object') return null;
+        var dis = pcTasteDis();
+        var rows = [];
+        TASTE_STATS.forEach(function (st) {
+            var up = num(t.up[st], 0);
+            var d = up > 1e-6 ? pcTasteEff(up) : 0;
+            if (st === t.h) d -= dis;
+            if (Math.abs(d) > 1e-6) rows.push({ stat: st, delta: d });
+        });
+        if (!rows.length) return null;
+        rows.sort(function (a, b) {
+            return (b.delta > 0 ? 1 : 0) - (a.delta > 0 ? 1 : 0) || b.delta - a.delta;
+        });
+        var html = [], title = ['口味'];
+        rows.forEach(function (r) {
+            var fl = PC_TASTE_FLAVOR[r.stat] || r.stat;
+            var short = PC_TASTE_SHORT[r.stat] || TASTE_NAMES[r.stat] || r.stat;
+            var pct = pcTastePct(r.delta);
+            html.push('<span><i style="color:' + (PC_TASTE_COLOR[r.stat] || '#fff') + '">' + fl + '</i> '
+                + short + '<b class="' + (r.delta > 0 ? 'up' : 'dn') + '">' + pct + '</b></span>');
+            title.push((r.delta > 0 ? '喜欢' : '讨厌') + fl + '味（' + String(TASTE_NAMES[r.stat] || r.stat).split('（')[0] + ' ' + pct + '）');
+        });
+        return {
+            rows: rows,
+            html: html.join(''),
+            title: title.join(' · '),
+            sig: rows.map(function (r) { return r.stat + ':' + Math.round(r.delta * 10000); }).join('|')
+        };
+    }
+    function pcTasteEnsureStyle() {
+        if (pcTasteTag.style) return;
+        if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') return;
+        try {
+            var st = document.createElement('style');
+            if (!st || (st.tagName && String(st.tagName).toUpperCase() !== 'STYLE')) return;
+            st.id = 'pc-taste-tag-style';
+            st.textContent = PC_TASTE_CSS;
+            document.head.appendChild(st);
+            pcTasteTag.style = st;
+        } catch (e) { /* ignore */ }
+    }
+    function pcTasteSetTag(card, info) {
+        var tag = null;
+        try { tag = card.querySelector ? card.querySelector('.pc-taste-tag') : null; } catch (e) { tag = null; }
+        if (!info) {
+            if (tag && tag.parentNode && tag.parentNode.removeChild) tag.parentNode.removeChild(tag);
+            else if (tag && tag.remove) tag.remove();
+            if (card.dataset) delete card.dataset.pcTasteSig;
+            return false;
+        }
+        if (tag && card.dataset && card.dataset.pcTasteSig === info.sig) return false;
+        pcTasteEnsureStyle();
+        if (!tag) {
+            try { tag = document.createElement('div'); } catch (e) { return false; }
+            if (!tag || (tag.tagName && String(tag.tagName).toUpperCase() !== 'DIV')) return false;
+            tag.className = 'pc-taste-tag';
+            card.appendChild(tag);
+        }
+        tag.innerHTML = info.html;
+        tag.title = info.title;
+        if (card.dataset) card.dataset.pcTasteSig = info.sig;
+        return true;
+    }
+    function pcTasteClear() {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        var tags = [];
+        try { tags = document.querySelectorAll('.pc-taste-tag'); } catch (e) { return; }
+        for (var i = 0; i < tags.length; i++) {
+            try {
+                if (tags[i].parentNode && tags[i].parentNode.removeChild) tags[i].parentNode.removeChild(tags[i]);
+                else if (tags[i].remove) tags[i].remove();
+            } catch (e) { /* ignore */ }
+        }
+        var cards = [];
+        try { cards = document.querySelectorAll(PC_TASTE_SEL); } catch (e) { cards = []; }
+        for (var j = 0; j < cards.length; j++) {
+            if (cards[j] && cards[j].dataset) delete cards[j].dataset.pcTasteSig;
+        }
+        pcTasteTag.active = false;
+    }
+    function pcTasteScan() {
+        var on = true;
+        try { on = state.tasteCardOn !== false; } catch (e) { on = true; }
+        if (!on) { pcTasteClear(); return 0; }
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return 0;
+        var cards = [];
+        try { cards = document.querySelectorAll(PC_TASTE_SEL); } catch (e) { return 0; }
+        var cnt = 0;
+        for (var i = 0; i < cards.length; i++) {
+            var card = cards[i];
+            var uid = card && card.dataset && card.dataset.uid;
+            if (uid == null || uid === '') continue;
+            if (card.classList && (card.classList.contains('away') || card.classList.contains('evt-lock'))) {
+                pcTasteSetTag(card, null);
+                continue;
+            }
+            var info = pcTasteInfo(uid);
+            if (info) { pcTasteSetTag(card, info); cnt++; }
+            else pcTasteSetTag(card, null);
+        }
+        pcTasteTag.active = cnt > 0;
+        return cnt;
+    }
+    function pcTasteSchedule() {
+        if (pcTasteTag.timer) return;
+        try {
+            pcTasteTag.timer = setTimeout(function () {
+                pcTasteTag.timer = 0;
+                try { pcTasteScan(); } catch (e) { /* ignore */ }
+            }, 120);
+        } catch (e) { /* ignore */ }
+    }
+    function pcTasteTagInstall() {
+        if (pcTasteTag.installed) return;
+        pcTasteTag.installed = true;
+        try {
+            if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
+                pcTasteTag.mo = new MutationObserver(function () {
+                    try { if (!document.hidden) pcTasteSchedule(); } catch (e) { /* ignore */ }
+                });
+                pcTasteTag.mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-uid'] });
+            }
+        } catch (e) { /* ignore */ }
+        try {
+            pcTasteTag.poll = setInterval(function () {
+                try { if (!document.hidden) pcTasteScan(); } catch (e) { /* ignore */ }
+            }, 1000);
+        } catch (e) { /* ignore */ }
+        try { pcTasteSchedule(); } catch (e) { /* ignore */ }
+    }
+    try {
+        var pcTasteHost = typeof window !== 'undefined' && window ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+        if (pcTasteHost) pcTasteHost.__pcTasteTag = {
+            info: pcTasteInfo, scan: pcTasteScan, clear: pcTasteClear, install: pcTasteTagInstall
+        };
+    } catch (e) { /* ignore */ }
+
     // ---------------------------------------------------------------- 面板
 
     // ================================================================
@@ -16849,6 +17060,10 @@
             '    </div>',
             // ---------------- 口味页
             '    <div class="pane" id="paneTaste">',
+            '      <div class="swrow" id="swrowTasteCard">',
+            '        <span class="lab">队伍 / 电脑卡片显示口味增减<small>卡片右上角显示口味与属性变化（如 辣 攻+10% / 苦 特防−20%）</small></span>',
+            '        <label class="sw" title="卡片口味增减显示开关"><input type="checkbox" id="tasteCardOn"><span class="sl"></span></label>',
+            '      </div>',
             '      <div class="swrow" id="swrowTaste">',
             '        <span class="lab">固定为想要的口味</span>',
             '        <label class="sw" title="口味固定开关"><input type="checkbox" id="tasteOn"><span class="sl"></span></label>',
@@ -17086,6 +17301,8 @@
             hatchCastSnowRow: root.getElementById('hatchCastSnowRow'),
             hatchCastNormalRow: root.getElementById('hatchCastNormalRow'),
             hatchInfo: root.getElementById('hatchInfo'),
+            swrowTasteCard: root.getElementById('swrowTasteCard'),
+            tasteCardOn: root.getElementById('tasteCardOn'),
             swrowTaste: root.getElementById('swrowTaste'),
             tasteOn: root.getElementById('tasteOn'),
             tasteLike: root.getElementById('tasteLike'),
@@ -17713,6 +17930,12 @@
             state.tasteBoostOn = !!ui.tasteBoostOn.checked;
             saveState();
             render();
+        });
+        if (ui.tasteCardOn) ui.tasteCardOn.addEventListener('change', function () {
+            state.tasteCardOn = !!ui.tasteCardOn.checked;
+            saveState();
+            render();
+            try { pcTasteScan(); } catch (e) { /* ignore */ }
         });
 
         // 孵蛋页：自动孵蛋开关 / 立即检查
@@ -18764,6 +18987,7 @@
         setCtrlValue(ui.farmHealEvery, farmHealEveryVal());
         if (ui.farmSpotForce) ui.farmSpotForce.checked = !!state.farmSpotForce;
         if (ui.farmStaticForce) ui.farmStaticForce.checked = !!state.farmStaticForce;
+        if (ui.tasteCardOn) ui.tasteCardOn.checked = state.tasteCardOn !== false;
         if (ui.tasteOn) ui.tasteOn.checked = !!state.tasteOn;
         if (ui.tasteLike) ui.tasteLike.value = TASTE_STATS.indexOf(state.tasteLike) >= 0 ? state.tasteLike : DEFAULTS.tasteLike;
         if (ui.tasteHate) ui.tasteHate.value = state.tasteHate === '' || TASTE_STATS.indexOf(state.tasteHate) >= 0 ? state.tasteHate : '';
