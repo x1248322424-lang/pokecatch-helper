@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.9.2
+// @version      2.9.3
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -648,7 +648,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.9.2';
+    var SCRIPT_VERSION = '2.9.3';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -7327,6 +7327,7 @@
             try { tradeDupInstall(); } catch (eTd) { /* ignore */ }
             try { pcTasteTagInstall(); } catch (ePt) { /* ignore */ }
             try { pcEnvInstall(); } catch (eEb) { /* ignore */ }
+            try { pcLoopMarkInstall(); } catch (eLm) { /* ignore */ }
             megaMod = obj.Mega;
             tasteMod = obj.TASTES || null;
             if (Array.isArray(megaMod.DROPS)) {
@@ -13289,6 +13290,231 @@
         var pcTasteHost = typeof window !== 'undefined' && window ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
         if (pcTasteHost) pcTasteHost.__pcTasteTag = {
             info: pcTasteInfo, scan: pcTasteScan, clear: pcTasteClear, install: pcTasteTagInstall
+        };
+    } catch (e) { /* ignore */ }
+
+    // ---------------------------------------------------------------- 进度地区 · 正在循环标识
+    // 在冒险 / 进度界面的地区卡片（.pg-regions .rg[data-rg]）右上角加一个绿色「正在循环」小标：
+    //   · 游戏原生循环：Adventure.state.loops（章号，或联盟键 'L:地区' / 'L'）
+    //   · 脚本定点循环：state.farmOn 且 state.farmCh >= 0 的章节所在地区
+    // 只读展示，不改游戏存档；进度界面重绘 / 切换循环后自动同步。
+    var pcLoopMarkState = { mo: null, poll: 0, timer: 0, installed: false, sig: '' };
+    var PC_LOOP_CSS = [
+        '.pg-regions .rg[data-rg] .rg-top{position:relative}',
+        '.pg-regions .rg[data-rg] .pc-loop-tag{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:3px;height:18px;padding:0 6px;border-radius:999px;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--green,#3ddc84) 62%,transparent);background:color-mix(in srgb,var(--green,#3ddc84) 16%,var(--panel,#1a2130));color:var(--green,#3ddc84);font:inherit;font-size:11px;font-weight:700;line-height:1;letter-spacing:0;white-space:nowrap;text-shadow:none;pointer-events:none}',
+        '.pg-regions .rg[data-rg] .pc-loop-dot{width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 4px currentColor;flex:none;animation:pc-loop-pulse 1.6s ease-in-out infinite}',
+        '@keyframes pc-loop-pulse{0%,100%{opacity:1}50%{opacity:.35}}',
+        '@media (prefers-reduced-motion:reduce){.pg-regions .rg[data-rg] .pc-loop-dot{animation:none}}'
+    ].join('');
+
+    function pcLoopRegionName(reg) {
+        try {
+            if (typeof recRegionInfo === 'function') {
+                var r = recRegionInfo(reg);
+                if (r && r.zh) return r.zh;
+            }
+        } catch (e0) { /* ignore */ }
+        var map = { kanto: '关都', johto: '城都', hoenn: '丰缘', sinnoh: '神奥', unova: '合众', kalos: '卡洛斯' };
+        return map[reg] || String(reg || '');
+    }
+
+    function pcLoopRegionKeyOfChapter(ch) {
+        if (!isFinite(+ch)) return '';
+        var n = Math.floor(+ch);
+        try {
+            var story = sealMod && sealMod.STORY;
+            if (story && typeof story.regionOf === 'function') {
+                var r = story.regionOf(n);
+                if (r && r.key) return String(r.key);
+            }
+        } catch (e0) { /* ignore */ }
+        try {
+            if (typeof chapterRegion === 'function') {
+                var cr = chapterRegion(n);
+                if (cr) return String(cr);
+            }
+        } catch (e1) { /* ignore */ }
+        if (typeof REC_CHAPTERS !== 'undefined' && REC_CHAPTERS[n] && REC_CHAPTERS[n].r) return String(REC_CHAPTERS[n].r);
+        return '';
+    }
+
+    function pcLoopChapterLabel(ch) {
+        var n = Math.floor(+ch);
+        var raw = '';
+        try {
+            var story = sealMod && sealMod.STORY;
+            var c = story && Array.isArray(story.CHAPTERS) ? story.CHAPTERS[n] : null;
+            if (c && c.name) raw = String(c.name);
+        } catch (e0) { /* ignore */ }
+        if (!raw && typeof REC_CHAPTERS !== 'undefined' && REC_CHAPTERS[n] && REC_CHAPTERS[n].t) {
+            raw = String(REC_CHAPTERS[n].t).replace(/^\[\d+\]\s*/, '');
+        }
+        if (!raw) return '第 ' + (n + 1) + ' 章';
+        var zh = '';
+        try { if (typeof farmZh === 'function') zh = farmZh(raw); } catch (e1) { zh = ''; }
+        return zh || raw;
+    }
+
+    function pcLoopMarkInfo() {
+        var regions = {}, game = [], farm = null;
+        function add(reg, item, kind) {
+            if (!reg) return;
+            if (!regions[reg]) regions[reg] = { key: reg, name: pcLoopRegionName(reg), chapters: [], labels: [], game: [], farm: [] };
+            if (item.ch != null && regions[reg].chapters.indexOf(item.ch) < 0) regions[reg].chapters.push(item.ch);
+            if (item.label && regions[reg].labels.indexOf(item.label) < 0) regions[reg].labels.push(item.label);
+            regions[reg][kind].push(item);
+        }
+        var loops = null;
+        try {
+            var adv = sealMod && sealMod.Adventure && sealMod.Adventure.state;
+            if (adv && Array.isArray(adv.loops)) loops = adv.loops;
+        } catch (e0) { loops = null; }
+        if (!loops) {
+            try {
+                var g = sealMod && sealMod.Game;
+                var a = g && g.S && g.S.adv;
+                if (a && Array.isArray(a.loops)) loops = a.loops;
+            } catch (e1) { /* ignore */ }
+        }
+        if (Array.isArray(loops)) {
+            for (var i = 0; i < loops.length; i++) {
+                var e = loops[i], reg = '', ch = null, label = '';
+                if (typeof e === 'number' || (typeof e === 'string' && /^\d+$/.test(e))) {
+                    ch = Math.floor(+e);
+                    reg = pcLoopRegionKeyOfChapter(ch);
+                    label = pcLoopChapterLabel(ch);
+                } else if (typeof e === 'string') {
+                    if (e.slice(0, 2) === 'L:') {
+                        reg = e.slice(2) || 'kanto';
+                        label = pcLoopRegionName(reg) + '联盟';
+                    } else if (e === 'L') {
+                        reg = 'kanto';
+                        label = '关都联盟';
+                    } else {
+                        var cut = e.indexOf(':');
+                        if (cut > 0) {
+                            reg = e.slice(cut + 1);
+                            label = pcLoopRegionName(reg) + '联盟';
+                        }
+                    }
+                }
+                if (!reg) continue;
+                var it = { kind: 'game', key: String(e), ch: ch, region: reg, label: label || String(e) };
+                game.push(it);
+                add(reg, it, 'game');
+            }
+        }
+        if (typeof state !== 'undefined' && state && state.farmOn && (state.farmCh | 0) >= 0) {
+            var fch = state.farmCh | 0;
+            var freg = pcLoopRegionKeyOfChapter(fch);
+            if (freg) {
+                var flabel = pcLoopChapterLabel(fch);
+                farm = { on: true, ch: fch, region: freg, label: flabel };
+                add(freg, { kind: 'farm', ch: fch, region: freg, label: flabel }, 'farm');
+            }
+        }
+        return { regions: regions, game: game, farm: farm };
+    }
+
+    function pcLoopMarkEnsureStyle() {
+        try {
+            if (typeof document === 'undefined' || !document.createElement) return;
+            if (document.getElementById && document.getElementById('pc-loop-mark-style')) return;
+            if (!document.head) return;
+            var st = document.createElement('style');
+            st.id = 'pc-loop-mark-style';
+            st.textContent = PC_LOOP_CSS;
+            document.head.appendChild(st);
+        } catch (e) { /* ignore */ }
+    }
+
+    function pcLoopMarkRefresh() {
+        var info = pcLoopMarkInfo();
+        pcLoopMarkEnsureStyle();
+        var cards = [];
+        try {
+            cards = (typeof document !== 'undefined' && document.querySelectorAll)
+                ? Array.prototype.slice.call(document.querySelectorAll('.pg-regions .rg[data-rg]'))
+                : [];
+        } catch (e0) { cards = []; }
+        var sigParts = [];
+        for (var i = 0; i < cards.length; i++) {
+            var card = cards[i];
+            var reg = '';
+            try { reg = card.getAttribute('data-rg') || ''; } catch (e1) { reg = ''; }
+            if (!reg) continue;
+            var top = null;
+            try { top = card.querySelector ? card.querySelector('.rg-top') : null; } catch (e2) { top = null; }
+            if (!top) continue;
+            var existing = null;
+            try { existing = top.querySelector ? top.querySelector('.pc-loop-tag') : null; } catch (e3) { existing = null; }
+            var rinfo = info.regions[reg];
+            if (!rinfo) {
+                if (existing && existing.parentNode) {
+                    try { existing.parentNode.removeChild(existing); } catch (e4) { /* ignore */ }
+                }
+                continue;
+            }
+            var labelTxt = rinfo.labels.join('、') || rinfo.name;
+            var tip = '正在循环：' + labelTxt + (rinfo.name ? '（' + rinfo.name + '）' : '');
+            sigParts.push(reg + ':' + labelTxt);
+            if (!existing) {
+                try {
+                    existing = document.createElement('span');
+                    existing.className = 'pc-loop-tag';
+                    existing.innerHTML = '<span class="pc-loop-dot"></span>正在循环';
+                    if (existing.setAttribute) {
+                        existing.setAttribute('role', 'img');
+                        existing.setAttribute('aria-label', '正在循环');
+                    }
+                    top.appendChild(existing);
+                } catch (e5) { existing = null; }
+            } else if (existing.parentNode !== top) {
+                try { top.appendChild(existing); } catch (e6) { /* ignore */ }
+            }
+            if (existing) {
+                try { existing.title = tip; } catch (e7) { /* ignore */ }
+            }
+        }
+        pcLoopMarkState.sig = sigParts.join('|');
+        return info;
+    }
+
+    function pcLoopMarkInstall() {
+        if (pcLoopMarkState.installed) return;
+        pcLoopMarkState.installed = true;
+        pcLoopMarkEnsureStyle();
+        try {
+            if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
+                var mo = new MutationObserver(function () {
+                    try {
+                        if (document.hidden) return;
+                        if (pcLoopMarkState.timer) return;
+                        pcLoopMarkState.timer = setTimeout(function () {
+                            pcLoopMarkState.timer = 0;
+                            try { pcLoopMarkRefresh(); } catch (e0) { /* ignore */ }
+                        }, 80);
+                    } catch (e1) { /* ignore */ }
+                });
+                mo.observe(document.body, { childList: true, subtree: true });
+                pcLoopMarkState.mo = mo;
+            }
+        } catch (e2) { /* ignore */ }
+        try {
+            pcLoopMarkState.poll = setInterval(function () {
+                try {
+                    if (!document.hidden) pcLoopMarkRefresh();
+                } catch (e3) { /* ignore */ }
+            }, 1000);
+        } catch (e4) { /* ignore */ }
+        try { pcLoopMarkRefresh(); } catch (e5) { /* ignore */ }
+    }
+
+    try {
+        var pcLoopHost = typeof window !== 'undefined' && window ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+        if (pcLoopHost) pcLoopHost.__pcLoopMark = {
+            info: pcLoopMarkInfo, refresh: pcLoopMarkRefresh, install: pcLoopMarkInstall,
+            css: function () { return PC_LOOP_CSS; }
         };
     } catch (e) { /* ignore */ }
 
