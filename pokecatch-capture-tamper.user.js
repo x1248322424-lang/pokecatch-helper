@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.17
+// @version      2.8.21
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -648,7 +648,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.17';
+    var SCRIPT_VERSION = '2.8.21';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -4701,6 +4701,9 @@
 
     // 参考站 areMonsTeamApart
     function recTeamApart(a, b) {
+        // Kyurem and its Black/White forms share the game's single-form team key.
+        var kyuremIds = [646, 64601, 64602];
+        if (a !== b && kyuremIds.indexOf(a) >= 0 && kyuremIds.indexOf(b) >= 0) return true;
         var rules = (cfg && Array.isArray(cfg.TEAM_APART)) ? cfg.TEAM_APART : REC_TEAM_APART;
         for (var i = 0; i < rules.length; i++) {
             var e = rules[i];
@@ -6646,8 +6649,15 @@
         return lines.join('\n');
     }
 
-    function renderBox() {
+    var boxRenderCache = null;
+    function renderBox(force) {
         if (!ui || !ui.boxSum) return;
+        // Reuse the displayed BOX while the stored save and panel are unchanged.
+        var raw = null;
+        try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { /* ignore */ }
+        if (!force && boxRenderCache && boxRenderCache.raw === raw &&
+            boxRenderCache.list === ui.boxList && boxRenderCache.cfg === cfg) return;
+        boxRenderCache = null;
         var save = readGameSave();
         var box = recReadBox(save);
         if (!save || !box.list.length) {
@@ -6711,6 +6721,7 @@
             }).join(' ｜ ') + '</div>';
         if (ui.boxList) ui.boxList.innerHTML = html;
         if (ui.boxMd) ui.boxMd.value = recBoxMarkdown(save, box);
+        boxRenderCache = { raw: raw, list: ui.boxList, cfg: cfg };
     }
 
 
@@ -12336,9 +12347,88 @@
         if (o.s) return { txt: '缺普通', tone: 'warn' };
         return { txt: r.short || '待达成条件', tone: 'mut' };
     }
+    // 目标地点当前实际天气（与游戏 WEATHER.current 同源，读不到时回退内置近似表）
+    function predWxNowOf(chapter, raw) {
+        if (!raw) return null;
+        var job = { chapter: chapter != null ? chapter : null, raw: raw, places: [raw] };
+        var g = wxGameCur(job);
+        if (g.has) {
+            var gk = g.key;
+            return { key: gk, label: gk ? (WEATHER_CN[gk] || gk) : '无天气' };
+        }
+        var wk = predWxKey(raw) || raw;
+        if (WX_PLACES[wk]) {
+            var k = wxAt(wk, slotNow());
+            return { key: k, label: k ? (WEATHER_CN[k] || k) : '无天气' };
+        }
+        return null;
+    }
+    // 在条件文本的地点名后补上「（当前 xx）」（地点名需以分隔符界定，避免子串误匹配）
+    function predInsertPlaceWx(cond, label, wxLabel) {
+        if (!cond || !label) return null;
+        var note = '（当前 ' + wxLabel + '）';
+        var start = 0;
+        while (start <= cond.length) {
+            var i = cond.indexOf(label, start);
+            if (i < 0) return null;
+            var before = i === 0 ? '' : cond.charAt(i - 1);
+            var after = cond.charAt(i + label.length);
+            var okBefore = (i === 0 || before === '，' || before === '、' || before === ' ');
+            var okAfter = (after === '' || after === '、' || after === '，' || after === ' ');
+            if (okBefore && okAfter) return cond.slice(0, i) + label + note + cond.slice(i + label.length);
+            start = i + label.length;
+        }
+        return null;
+    }
+    // 有普通天气要求的条目：把对应地点当前天气写进条件行（如「雾，送神山顶（当前 下雨），带队 恰雷姆」）
+    function predCondWithWeather(r) {
+        var cond = r && r.cond ? String(r.cond) : '';
+        var when = r && r.when ? String(r.when) : '';
+        if (!cond || !when || when === 'day' || when === 'night') return cond;
+        var locs = [];
+        if (r.wxKey) {
+            locs.push({ chapter: r.chapter, raw: r.wxKey, label: placeName(predPlacePlain(r.wxKey)) });
+        } else if (r.alts && r.alts.length) {
+            r.alts.forEach(function (a) {
+                if (!a || !a.raw) return;
+                locs.push({
+                    chapter: a.chapter != null ? a.chapter : r.chapter,
+                    raw: a.raw,
+                    label: a.label || placeName(predPlacePlain(a.raw))
+                });
+            });
+        } else if (r.places && r.places.length) {
+            r.places.forEach(function (p) {
+                if (!p) return;
+                locs.push({ chapter: r.chapter, raw: p, label: placeName(predPlacePlain(p)) });
+            });
+        }
+        if (!locs.length) return cond;
+        var seen = {}, tags = [];
+        locs.forEach(function (l) {
+            if (!l.raw || seen[l.raw]) return;
+            seen[l.raw] = 1;
+            var w = predWxNowOf(l.chapter, l.raw);
+            if (w) tags.push({ label: l.label, wx: w.label });
+        });
+        if (!tags.length) return cond;
+        var out = cond, rest = [];
+        tags.forEach(function (t) {
+            var next = predInsertPlaceWx(out, t.label, t.wx);
+            if (next != null) out = next;
+            else rest.push(t);
+        });
+        if (rest.length) {
+            out += ' · 当前 ' + rest.map(function (t) {
+                return (tags.length > 1 ? t.label + ' ' : '') + t.wx;
+            }).join('、');
+        }
+        return out;
+    }
     function predDetailText(r) {
         var parts = [];
-        if (r.cond) parts.push(r.cond);
+        var cond = predCondWithWeather(r);
+        if (cond) parts.push(cond);
         if (r.bossKey) {
             var ws = aliveWin(todayWindows(r.bossKey));
             parts.push(ws.length ? ('今日可打 ' + fmtWin(ws)) : '今日无时段');
@@ -12727,7 +12817,7 @@
             if (on) {
                 if (!box.classList.contains(cls)) box.classList.add(cls);
                 var cur = box.querySelector ? box.querySelector('.tr-dup-tag') : null;
-                if (cur) { cur.textContent = '重复'; if (tip) cur.title = tip; }
+                if (cur) { if (cur.textContent !== '重复') cur.textContent = '重复'; if (tip && cur.title !== tip) cur.title = tip; }
                 else {
                     var tag = tradeDupMakeTag('tr-dup-tag', '重复', tip);
                     if (tag && box.appendChild) box.appendChild(tag);
@@ -12760,7 +12850,7 @@
             var tip = shiny ? '重复闪光：你还有同种闪光，可放心用于交换' : '重复：你还有同种宝可梦，可放心用于交换';
             if (on) {
                 var cur = host && host.querySelector ? host.querySelector('.tr-dup-tag') : null;
-                if (cur) { cur.textContent = label; cur.title = tip; }
+                if (cur) { if (cur.textContent !== label) cur.textContent = label; if (cur.title !== tip) cur.title = tip; }
                 else if (host && host.querySelector) {
                     var tag = tradeDupMakeTag('tr-dup-tag tr-dup-rowtag', label, tip);
                     if (tag && host.appendChild) host.appendChild(tag);
@@ -12883,13 +12973,32 @@
         } catch (e) { /* ignore */ }
     }
 
+    // Ignore changes made only inside our own duplicate labels.
+    function tradeDupRelevant(records) {
+        for (var i = 0; i < records.length; i++) {
+            var r = records[i], target = r.target;
+            var el = target && (target.nodeType === 1 ? target : target.parentElement);
+            if (el && el.closest && el.closest('.tr-dup-tag')) continue;
+            if (r.type === 'childList') {
+                var nodes = Array.prototype.slice.call(r.addedNodes || []).concat(Array.prototype.slice.call(r.removedNodes || []));
+                if (nodes.length && nodes.every(function (n) {
+                    return n.nodeType === 1 && n.classList && n.classList.contains('tr-dup-tag');
+                })) continue;
+            }
+            return true;
+        }
+        return false;
+    }
     function tradeDupInstall() {
         if (tradeDup.installed) return;
         tradeDup.installed = true;
         try {
             if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
-                tradeDup.mo = new MutationObserver(function () {
-                    try { if (!document.hidden) tradeDupSchedule(); } catch (e) { /* ignore */ }
+                tradeDup.mo = new MutationObserver(function (records) {
+                    try {
+                        if (!document.hidden && tradeDupRelevant(records) &&
+                            (tradeDup.active || (state.tradeDupOn && tradeDupVisible()))) tradeDupSchedule();
+                    } catch (e) { /* ignore */ }
                 });
                 tradeDup.mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
             }
@@ -12949,36 +13058,68 @@
         var v = num(tc.DIS0, 0);
         return v > 1e-9 ? v : REC_TASTE_DEF.DIS0;
     }
-    function pcTasteMon(uid) {
-        var G = recGameRef();
-        try {
-            if (G && typeof G.getMon === 'function') {
-                var m = G.getMon(uid);
-                if (m && m.taste) return m;
+    // Build one index per refresh. Keep entries without taste to avoid repeated save parsing.
+    function pcTasteContext() {
+        var game = recGameRef(), index = new Map(), info = new Map();
+        var save = null, loadedSave = false;
+        function add(rows) {
+            if (!Array.isArray(rows)) return;
+            rows.forEach(function (m) {
+                if (!m) return;
+                var uid = Array.isArray(m) ? m[0] : m.uid;
+                if (uid != null && !index.has(String(uid))) index.set(String(uid), m);
+            });
+        }
+        var live = null;
+        try { live = game && game.S; } catch (e) { /* ignore */ }
+        if (live && Array.isArray(live.mons)) {
+            add(live.mons);
+            try {
+                var pen = typeof game.pension === 'function' ? game.pension() : null;
+                if (pen && Array.isArray(pen.mons)) add(pen.mons.map(function (x) { return x && x.mon; }));
+            } catch (e) { /* ignore */ }
+        } else {
+            save = readGameSave(); loadedSave = true;
+            if (save) {
+                add(save.mons);
+                if (save.pension && Array.isArray(save.pension.mons))
+                    add(save.pension.mons.map(function (x) { return x && x.mon; }));
             }
-        } catch (e) { /* ignore */ }
-        try {
-            if (G && G.S && Array.isArray(G.S.mons)) {
-                for (var i = 0; i < G.S.mons.length; i++) {
-                    if (String(G.S.mons[i].uid) === String(uid) && G.S.mons[i].taste) return G.S.mons[i];
+        }
+        return { game: game, index: index, info: info, loadExtra: function () {
+            if (!loadedSave) {
+                loadedSave = true; save = readGameSave();
+                if (save) {
+                    add(save.mons);
+                    if (save.pension && Array.isArray(save.pension.mons))
+                        add(save.pension.mons.map(function (x) { return x && x.mon; }));
                 }
             }
-        } catch (e) { /* ignore */ }
-        var save = readGameSave();
-        if (!save) return null;
-        var list = [].concat(Array.isArray(save.mons) ? save.mons : []);
-        if (save.pension && Array.isArray(save.pension.mons)) {
-            save.pension.mons.forEach(function (x) { if (x && x.mon) list.push(x.mon); });
-        }
-        for (var j = 0; j < list.length; j++) {
-            if (list[j] && String(list[j].uid) === String(uid) && list[j].taste) return list[j];
-        }
-        return null;
+        } };
     }
-    function pcTasteInfo(uid) {
+    function pcTasteMon(uid, ctx) {
+        ctx = ctx || pcTasteContext();
+        var key = String(uid);
+        if (!ctx.index.has(key)) {
+            var m = null;
+            try { if (ctx.game && typeof ctx.game.getMon === 'function') m = ctx.game.getMon(uid); } catch (e) { /* ignore */ }
+            if (m) ctx.index.set(key, m);
+            else ctx.loadExtra();
+        }
+        var row = ctx.index.get(key);
+        return Array.isArray(row) ? recDecodeMon(row) : row || null;
+    }
+    function pcTasteInfo(uid, ctx) {
         if (uid == null || uid === '') return null;
-        var mon = pcTasteMon(uid);
-        var t = mon && mon.taste;
+        ctx = ctx || pcTasteContext();
+        var key = String(uid);
+        if (ctx.info.has(key)) return ctx.info.get(key);
+        var mon = pcTasteMon(uid, ctx);
+        var result = pcTasteFormat(mon && mon.taste);
+        ctx.info.set(key, result);
+        return result;
+    }
+    function pcTasteFormat(t) {
         if (!t || !t.h || !t.up || typeof t.up !== 'object') return null;
         var dis = pcTasteDis();
         var rows = [];
@@ -13029,7 +13170,7 @@
             if (card.dataset) delete card.dataset.pcTasteSig;
             return false;
         }
-        if (tag && card.dataset && card.dataset.pcTasteSig === info.sig && tag.innerHTML === info.html) return false;
+        if (tag && card.dataset && card.dataset.pcTasteSig === info.sig) return false;
         pcTasteEnsureStyle();
         if (!tag) {
             try { tag = document.createElement('div'); } catch (e) { return false; }
@@ -13059,55 +13200,89 @@
         }
         pcTasteTag.active = false;
     }
-    function pcTasteScan() {
-        var on = true;
-        try { on = state.tasteCardOn !== false; } catch (e) { on = true; }
-        if (!on) { pcTasteClear(); return 0; }
-        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return 0;
-        var cards = [];
-        try { cards = document.querySelectorAll(PC_TASTE_SEL); } catch (e) { return 0; }
-        var cnt = 0;
+    var pcTastePending = new Set();
+    function pcTasteScan(cards) {
+        if (state.tasteCardOn === false) { pcTasteClear(); return 0; }
+        if (typeof document === 'undefined' || document.hidden) return 0;
+        if (!cards) {
+            try { cards = document.querySelectorAll(PC_TASTE_SEL); } catch (e) { return 0; }
+        }
+        if (!cards.length) return 0;
+        var ctx = pcTasteContext(), cnt = 0;
         for (var i = 0; i < cards.length; i++) {
             var card = cards[i];
-            var uid = card && card.dataset && card.dataset.uid;
-            if (uid == null || uid === '') continue;
-            if (card.classList && (card.classList.contains('away') || card.classList.contains('evt-lock'))) {
-                pcTasteSetTag(card, null);
-                continue;
+            if (!card || !card.isConnected) continue;
+            var uid = card.dataset && card.dataset.uid;
+            if (!uid || (card.classList && (card.classList.contains('away') || card.classList.contains('evt-lock')))) {
+                pcTasteSetTag(card, null); continue;
             }
-            var info = pcTasteInfo(uid);
-            if (info) { pcTasteSetTag(card, info); cnt++; }
-            else pcTasteSetTag(card, null);
+            var info = pcTasteInfo(uid, ctx);
+            pcTasteSetTag(card, info);
+            if (info) cnt++;
         }
         pcTasteTag.active = cnt > 0;
         return cnt;
     }
     function pcTasteSchedule() {
-        if (pcTasteTag.timer) return;
-        try {
-            pcTasteTag.timer = setTimeout(function () {
-                pcTasteTag.timer = 0;
-                try { pcTasteScan(); } catch (e) { /* ignore */ }
-            }, 120);
-        } catch (e) { /* ignore */ }
+        if (pcTasteTag.timer || state.tasteCardOn === false) return;
+        pcTasteTag.timer = setTimeout(function () {
+            pcTasteTag.timer = 0;
+            var cards = Array.from(pcTastePending);
+            pcTastePending.clear();
+            if (cards.length && !document.hidden) {
+                try { pcTasteScan(cards); } catch (e) { /* ignore */ }
+            }
+        }, 120);
+    }
+    function pcTasteQueueNode(node) {
+        if (!node || node.nodeType !== 1 || !node.matches) return;
+        if (node.closest('.pc-taste-tag')) return;
+        if (node.matches(PC_TASTE_SEL)) pcTastePending.add(node);
+        if (node.querySelectorAll) {
+            var found = node.querySelectorAll(PC_TASTE_SEL);
+            for (var i = 0; i < found.length; i++) pcTastePending.add(found[i]);
+        }
+    }
+    function pcTasteMutations(records) {
+        if (document.hidden || state.tasteCardOn === false) return;
+        for (var i = 0; i < records.length; i++) {
+            var r = records[i], el = r.target && (r.target.nodeType === 1 ? r.target : r.target.parentElement);
+            if (!el || !el.closest || el.closest('.pc-taste-tag')) continue;
+            if (r.type === 'childList' && !r.removedNodes.length && r.addedNodes.length &&
+                Array.prototype.every.call(r.addedNodes, function (n) {
+                    return n.nodeType === 1 && n.classList && n.classList.contains('pc-taste-tag');
+                })) continue;
+            var card = el.closest(PC_TASTE_SEL);
+            if (card) pcTastePending.add(card);
+            if (r.type === 'attributes') {
+                // A card can lose its filled class or uid during recycling.
+                if (!card && el.querySelector && el.querySelector('.pc-taste-tag')) {
+                    var own = el.querySelector('.pc-taste-tag');
+                    if (own && own.parentElement === el) pcTasteSetTag(el, null);
+                }
+                if (el.matches('#team-mini, #team-slots, #pc-grid, #evt-team, #evt-pc')) pcTasteQueueNode(el);
+            } else if (r.type === 'childList') {
+                for (var j = 0; j < r.addedNodes.length; j++) pcTasteQueueNode(r.addedNodes[j]);
+            }
+        }
+        if (pcTastePending.size) pcTasteSchedule();
     }
     function pcTasteTagInstall() {
         if (pcTasteTag.installed) return;
         pcTasteTag.installed = true;
         try {
-            if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
-                pcTasteTag.mo = new MutationObserver(function () {
-                    try { if (!document.hidden) pcTasteSchedule(); } catch (e) { /* ignore */ }
-                });
+            if (typeof MutationObserver !== 'undefined' && document.body) {
+                pcTasteTag.mo = new MutationObserver(pcTasteMutations);
                 pcTasteTag.mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-uid'] });
             }
         } catch (e) { /* ignore */ }
-        try {
-            pcTasteTag.poll = setInterval(function () {
-                try { if (!document.hidden) pcTasteScan(); } catch (e) { /* ignore */ }
-            }, 1000);
-        } catch (e) { /* ignore */ }
-        try { pcTasteSchedule(); } catch (e) { /* ignore */ }
+        // Low-frequency fallback for taste changes without a DOM change.
+        pcTasteTag.poll = setInterval(function () {
+            if (!document.hidden && state.tasteCardOn !== false) {
+                try { pcTasteScan(); } catch (e) { /* ignore */ }
+            }
+        }, 5000);
+        if (state.tasteCardOn !== false) { try { pcTasteScan(); } catch (e) { /* ignore */ } }
     }
     try {
         var pcTasteHost = typeof window !== 'undefined' && window ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
@@ -13583,17 +13758,27 @@
         try { recEmbedTick(true); } catch (e2) { /* ignore */ }
     }
 
+    var recEmbedWatchFrame = 0;
+    function recEmbedScheduleWatch() {
+        if (recEmbedWatchFrame || document.hidden) return;
+        if (!recEmbed.open && !recEmbedPickEl()) return;
+        var schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : function (fn) { return setTimeout(fn, 16); };
+        recEmbedWatchFrame = schedule(function () {
+            recEmbedWatchFrame = 0;
+            try { recEmbedTick(false, false); } catch (e) { /* ignore */ }
+        });
+    }
     function recEmbedStartWatch() {
         if (recEmbed.watchStarted) return;
         recEmbed.watchStarted = true;
         try {
             if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
-                recEmbed.mo = new MutationObserver(function () { try { recEmbedTick(false); } catch (e) { /* ignore */ } });
+                recEmbed.mo = new MutationObserver(function () { try { recEmbedScheduleWatch(); } catch (e) { /* ignore */ } });
                 recEmbed.mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
             }
         } catch (e) { /* ignore */ }
         try {
-            recEmbed.poll = setInterval(function () { try { recEmbedTick(false); } catch (e) { /* ignore */ } }, 600);
+            recEmbed.poll = setInterval(function () { try { if (!document.hidden) recEmbedTick(false, true); } catch (e) { /* ignore */ } }, 600);
         } catch (e) { /* ignore */ }
     }
 
@@ -13689,7 +13874,7 @@
         }
     }
 
-    function recEmbedTick(force) {
+    function recEmbedTick(force, pollProgress) {
         var pick = recEmbedPickEl();
         if (!pick) {
             recEmbed.open = false;
@@ -13725,7 +13910,7 @@
             if (subReset) subReset.textContent = '读取中';
         }
         if ((!wasOpen || force) && !recApplyState.busy) recEmbedRender();
-        else if (recEmbed.live) {
+        else if (recEmbed.live && pollProgress && !document.hidden) {
             try { recEmbedLiveTick(); } catch (eLv) { recEmbed.live = false; }
         }
     }
@@ -17612,7 +17797,7 @@
         bindSub3();
         // 主面板已不再包含配队页；保留兼容绑定（真实 DOM 中元素不存在 → 空操作）与测试桩兼容
         recBindStaticControls(ui);
-        if (ui.boxRefresh) ui.boxRefresh.addEventListener('click', function () { renderBox(); });
+        if (ui.boxRefresh) ui.boxRefresh.addEventListener('click', function () { renderBox(true); });
 
         // 分项开关
         ui.capOn.addEventListener('change', function () {
