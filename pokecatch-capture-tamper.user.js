@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.9.3
+// @version      2.9.4
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -648,7 +648,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.9.3';
+    var SCRIPT_VERSION = '2.9.4';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -7328,6 +7328,7 @@
             try { pcTasteTagInstall(); } catch (ePt) { /* ignore */ }
             try { pcEnvInstall(); } catch (eEb) { /* ignore */ }
             try { pcLoopMarkInstall(); } catch (eLm) { /* ignore */ }
+            try { pcWishPredInstall(); } catch (eWp) { /* ignore */ }
             megaMod = obj.Mega;
             tasteMod = obj.TASTES || null;
             if (Array.isArray(megaMod.DROPS)) {
@@ -13943,6 +13944,493 @@
             info: pcEnvInfo, html: pcEnvHtml, mount: pcEnvMount, refresh: pcEnvRefresh, install: pcEnvInstall
         };
     } catch (e) { /* ignore */ }
+
+    // ---------------------------------------------------------------- 基拉祈 · 许愿奖励预测
+    // 在基拉祈详情卡的「每日心愿」区块（.wish-sec）内插入只读的「许愿奖励预测」：
+    //   · 游戏 makeWish 用固定种子 zi(训练家 since:id + '|wish|' + 第N次 + '|0') 乘当前奖池总权重，
+    //     再按 CONFIG.WISH.gifts 顺序做一次加权抽取 —— 因此下一次及之后每次许愿的奖励都能提前确定；
+    //   · 展示：下次许愿必得（图标 / 名称 / 数量 / 当前奖池概率）、后续 4 次预测、当前奖池概率表
+    //     （标出预测命中的序号）、尚未解锁 / 不可得的奖品（Game.wishNext）、以及推算说明；
+    //   · 异色蛋奖励额外按当前蛋池（Tower.eggList()）与 _i('wish', N, 1) 推算将孵出的宝可梦；
+    //   · 奖池与等阶优先读取游戏模块（Game.wishGifts / wishNext / wishRank / wishMon / wishLeft），
+    //     模块不可用时按同一规则本地兜底；纯展示，不修改存档；详情卡重绘 / 许愿后自动同步。
+    var pcWishPredState = { mo: null, poll: 0, timer: 0, installed: false, last: null, sig: '' };
+    var PC_WISH_PRED_ZH = {
+        'Tous les œufs prêts à éclore': '所有蛋立即可孵化',
+        'Pensionnaires au niveau max': '寄放的宝可梦升至等级上限',
+        '+{n} niveaux à chaque pensionnaire': '寄放的宝可梦各升{n}级',
+        'Œuf chromatique': '异色蛋',
+        'Géode commune': '普通晶洞',
+        'Géode peu commune': '少见晶洞',
+        'Géode rare': '稀有晶洞',
+        'Géode légendaire': '传说晶洞',
+        'Géode suprême': '至尊晶洞'
+    };
+    var PC_WISH_PRED_ITEM_ZH = {
+        'berry-sitrus': '文柚果',
+        'golden-razz-berry': '金色蔓莓果',
+        'exp-candy-big': '经验糖果特大',
+        'rare-candy': '神奇糖果',
+        'belue-berry': '靛莓果',
+        'starf-berry': '星桃果'
+    };
+    var PC_WISH_PRED_CSS = [
+        '.pc-wish-pred{margin-top:10px;padding:10px;border:1px solid var(--line,#333a52);border-radius:12px;background:var(--panel-2,#252a3d);background:linear-gradient(180deg,color-mix(in srgb,var(--panel-2,#252a3d) 82%,transparent),var(--panel,#1c2030));box-sizing:border-box;color:var(--text,#eef1f8);line-height:1.25;text-align:left}',
+        '.pc-wish-pred *{box-sizing:border-box}',
+        '.pc-wish-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px}',
+        '.pc-wish-title{display:inline-flex;align-items:center;gap:5px;min-width:0;font-size:13px;font-weight:700;color:var(--text,#eef1f8);white-space:nowrap}',
+        '.pc-wish-meta{flex:none;font-size:11px;font-weight:600;color:var(--muted,#9aa3bb);white-space:nowrap}',
+        '.pc-wish-hero{display:flex;align-items:center;gap:8px;padding:8px;border:1px solid color-mix(in srgb,var(--yellow,#ffcb05) 40%,var(--line,#333a52));border-radius:10px;background:color-mix(in srgb,var(--yellow,#ffcb05) 8%,var(--panel-2,#252a3d))}',
+        '.pc-wish-hero-ic{flex:none;width:38px;height:38px;display:flex;align-items:center;justify-content:center;border-radius:9px;background:rgba(0,0,0,.22)}',
+        '.pc-wish-hero-ic img{display:block;width:32px;height:32px;object-fit:contain;image-rendering:pixelated}',
+        '.pc-wish-hero-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}',
+        '.pc-wish-hero-txt small{font-size:11px;font-weight:600;line-height:1.1;color:var(--muted,#9aa3bb)}',
+        '.pc-wish-hero-txt b{font-size:15px;font-weight:700;line-height:1.15;color:var(--text,#eef1f8);overflow-wrap:anywhere}',
+        '.pc-wish-hero-pct{flex:none;padding:2px 6px;border-radius:999px;border:1px solid color-mix(in srgb,var(--yellow,#ffcb05) 36%,transparent);background:rgba(0,0,0,.18);font-size:12px;font-weight:700;color:var(--yellow,#ffcb05);font-variant-numeric:tabular-nums}',
+        '.pc-wish-future{margin-top:8px}',
+        '.pc-wish-future-k{display:block;margin:0 0 4px;font-size:11px;font-weight:600;color:var(--muted,#9aa3bb)}',
+        '.pc-wish-future-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}',
+        '.pc-wish-f{display:flex;align-items:center;gap:4px;min-width:0;height:24px;padding:0 6px;border:1px solid var(--line,#333a52);border-radius:8px;background:rgba(0,0,0,.14);font-size:11px;color:var(--text-2,#c3c9d8);white-space:nowrap;overflow:hidden}',
+        '.pc-wish-f em{flex:none;font-style:normal;font-weight:700;font-size:10px;color:var(--muted,#9aa3bb)}',
+        '.pc-wish-f img{flex:none;width:16px;height:16px;object-fit:contain;image-rendering:pixelated}',
+        '.pc-wish-f i{min-width:0;font-style:normal;font-weight:600;overflow:hidden;text-overflow:ellipsis}',
+        '.pc-wish-pool{margin-top:8px;padding-top:6px;border-top:1px solid var(--line,#333a52)}',
+        '.pc-wish-pool>summary{display:flex;align-items:center;gap:5px;cursor:pointer;list-style:none;font-size:11.5px;font-weight:700;color:var(--text-2,#c3c9d8);user-select:none}',
+        '.pc-wish-pool>summary::-webkit-details-marker{display:none}',
+        '.pc-wish-pool>summary em{font-style:normal;font-weight:500;font-size:10.5px;color:var(--muted,#9aa3bb)}',
+        '.pc-wish-pool>summary .pc-wish-chev{margin-left:auto;font-style:normal;font-size:10px;color:var(--muted,#9aa3bb);transition:transform .15s}',
+        '.pc-wish-pool[open]>summary .pc-wish-chev{transform:rotate(90deg)}',
+        '.pc-wish-pool-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 6px;margin-top:6px}',
+        '.pc-wish-pool-it{display:flex;align-items:center;gap:4px;min-width:0;padding:2px 4px;border:1px solid transparent;border-radius:6px;font-size:11px;line-height:1.15;color:var(--text-2,#c3c9d8)}',
+        '.pc-wish-pool-it.hit{border-color:color-mix(in srgb,var(--yellow,#ffcb05) 42%,transparent);background:color-mix(in srgb,var(--yellow,#ffcb05) 9%,transparent);color:var(--text,#eef1f8)}',
+        '.pc-wish-pool-it img{flex:none;width:20px;height:20px;object-fit:contain;image-rendering:pixelated}',
+        '.pc-wish-pn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '.pc-wish-ph{flex:none;font-size:9.5px;font-weight:700;color:var(--yellow,#ffcb05)}',
+        '.pc-wish-pp{flex:none;font-size:10.5px;font-weight:700;color:var(--muted,#9aa3bb);font-variant-numeric:tabular-nums}',
+        '.pc-wish-pool-it.hit .pc-wish-pp{color:var(--text,#eef1f8)}',
+        '.pc-wish-lock{margin-top:6px;padding-top:5px;border-top:1px dashed var(--line,#333a52);font-size:10.5px;line-height:1.45;color:var(--muted,#9aa3bb)}',
+        '.pc-wish-note{margin:7px 0 0;font-size:10.5px;line-height:1.45;color:var(--muted,#9aa3bb)}',
+        '@media (max-width:380px){.pc-wish-future-list{grid-template-columns:minmax(0,1fr)}}'
+    ].join('');
+
+    // 游戏固定种子随机：zi(seed)（与线上包 Game 模块内的 zi 完全一致）
+    function pcWishPredZi(s) {
+        var y = 1779033703 ^ ((24348 << 16) | 41597);
+        var I = 3144134277 ^ ((15337 << 16) | 49222);
+        for (var H = 0; H < s.length; H++) {
+            var ce = s.charCodeAt(H);
+            y = Math.imul(y ^ ce, 2654435761);
+            I = Math.imul(I ^ ce, 1597334677);
+        }
+        y = Math.imul(y ^ (y >>> 16), 2246822507) ^ Math.imul(I ^ (I >>> 13), 3266489909);
+        I = Math.imul(I ^ (I >>> 16), 2246822507) ^ Math.imul(y ^ (y >>> 13), 3266489909);
+        return (4294967296 * (2097151 & I) + (y >>> 0)) / 9007199254740992;
+    }
+    function pcWishPredTr(src, vars) {
+        var out = '';
+        try { if (typeof recTrOne === 'function') out = recTrOne(src); } catch (e0) { out = ''; }
+        if (!out || out === src) out = PC_WISH_PRED_ZH[src] || src;
+        if (vars) {
+            Object.keys(vars).forEach(function (k) { out = out.split('{' + k + '}').join(String(vars[k])); });
+        }
+        return out;
+    }
+    function pcWishPredFmtNum(n) {
+        var s = String(Math.round(Math.max(0, +n || 0)));
+        return s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    }
+    function pcWishPredRoman(r) {
+        return ['', 'I', 'II', 'III', 'IV', 'V'][r] || String(r);
+    }
+    function pcWishPredGiftName(gift) {
+        var key = String(gift && gift.key || '');
+        var n = +((gift && gift.n) || 0);
+        if (key === 'money') return pcWishPredFmtNum(n) + ' ₽';
+        if (key === 'hatch') return pcWishPredTr('Tous les œufs prêts à éclore');
+        if (key === 'levels') {
+            if (n > 99) return pcWishPredTr('Pensionnaires au niveau max');
+            return pcWishPredTr('+{n} niveaux à chaque pensionnaire', { n: n });
+        }
+        if (key === 'egg') return pcWishPredTr('Œuf chromatique');
+        if (key === 'geode') {
+            var t = gift && gift.t != null ? +gift.t : -1;
+            var geos = null;
+            try {
+                geos = sealMod && sealMod.CONFIG && sealMod.CONFIG.UNDERGROUND && sealMod.CONFIG.UNDERGROUND.LOOT && sealMod.CONFIG.UNDERGROUND.LOOT.GEODES;
+            } catch (e0) { geos = null; }
+            if (t >= 0) {
+                if (geos && geos[t]) return pcWishPredTr(geos[t]);
+                return ['普通晶洞', '少见晶洞', '稀有晶洞', '传说晶洞', '至尊晶洞'][t] || ('晶洞 ' + (t + 1));
+            }
+            return '晶洞';
+        }
+        var nm = '';
+        try {
+            if (sealMod && sealMod.UI && typeof sealMod.UI.itemName === 'function') nm = String(sealMod.UI.itemName(key) || '');
+        } catch (e1) { nm = ''; }
+        if (!nm || nm === key) nm = PC_WISH_PRED_ITEM_ZH[key] || key;
+        return n > 1 ? (nm + ' ×' + n) : nm;
+    }
+    function pcWishPredIcon(gift) {
+        var key = String(gift && gift.key || '');
+        if (key === 'geode') {
+            var t = gift && gift.t != null ? +gift.t : -1;
+            if (t >= 0) return 'assets/pension/geode' + t + '.webp';
+        }
+        var map = {
+            money: 'assets/ui/nugget.png',
+            hatch: 'assets/items/mystery-egg.png',
+            egg: 'assets/items/mystery-egg.png',
+            levels: 'assets/ui/exp-share.png'
+        };
+        if (map[key]) return map[key];
+        try {
+            if (sealMod && sealMod.UI && typeof sealMod.UI.itemSrc === 'function') {
+                var u = sealMod.UI.itemSrc(key);
+                if (u) return String(u);
+            }
+        } catch (e0) { /* ignore */ }
+        return '';
+    }
+    function pcWishPredEggSpecies(H, seed) {
+        try {
+            var tw = sealMod && sealMod.Tower;
+            var list = tw && typeof tw.eggList === 'function' ? tw.eggList() : null;
+            if (!list || !list.length) return null;
+            var idx = Math.floor(pcWishPredZi(seed + '|wish|' + H + '|1') * list.length);
+            if (idx < 0) idx = 0;
+            if (idx >= list.length) idx = list.length - 1;
+            var id = list[idx];
+            var nm = '';
+            try {
+                if (sealMod.UI && typeof sealMod.UI.monName === 'function') {
+                    nm = String(sealMod.UI.monName({ id: id }) || '').replace(/<[^>]*>/g, '');
+                }
+            } catch (e0) { nm = ''; }
+            return { id: id, name: nm || String(id), idx: idx, total: list.length };
+        } catch (e1) { return null; }
+    }
+    function pcWishPredFallbackGifts(rank) {
+        var cfg = null;
+        try { cfg = sealMod && sealMod.CONFIG && sealMod.CONFIG.WISH; } catch (e0) { cfg = null; }
+        if (!cfg || !cfg.gifts) return [];
+        var r = Math.max(0, Math.min(5, Math.floor(+rank || 0)));
+        var rare = Array.isArray(cfg.rare) ? cfg.rare : ['egg', 'geode'];
+        var tier = 3;
+        try { if (sealMod && sealMod.Mega && typeof sealMod.Mega.open === 'function' && sealMod.Mega.open()) tier = 4; } catch (e1) { tier = 3; }
+        var keys = Object.keys(cfg.gifts), raw = [];
+        for (var i = 0; i < keys.length; i++) {
+            var k = keys[i], g = cfg.gifts[k];
+            var w = g && g.w ? +g.w[r] || 0 : 0;
+            if (w <= 0) continue;
+            raw.push({
+                key: k,
+                n: g.n ? +g.n[r] || 0 : 1,
+                t: k === 'geode' ? tier : null,
+                w: w,
+                rare: rare.indexOf(k) >= 0
+            });
+        }
+        var rareSum = 0, otherSum = 0;
+        raw.forEach(function (x) { if (x.rare) rareSum += x.w; else otherSum += x.w; });
+        var scale = otherSum > 0 ? (100 - rareSum) / otherSum : 1;
+        return raw.map(function (x) {
+            var w = x.rare ? x.w : x.w * scale;
+            var o = { key: x.key, n: x.n, w: w, pct: Math.max(1, Math.round(w)) };
+            if (x.t != null) o.t = x.t;
+            return o;
+        });
+    }
+    function pcWishPredData() {
+        var g = null;
+        try { g = sealMod && sealMod.Game; } catch (e0) { g = null; }
+        if (!g || !g.S) return { ok: false, reason: 'nogame' };
+        var mon = null;
+        try { if (typeof g.wishMon === 'function') mon = g.wishMon(); } catch (e1) { mon = null; }
+        if (!mon) {
+            try {
+                var S0 = g.S;
+                var pool = (S0.mons || []).concat((S0.pension && S0.pension.mons || []).map(function (x) { return x && x.mon; }));
+                for (var i0 = 0; i0 < pool.length; i0++) {
+                    var m0 = pool[i0];
+                    if (!m0 || +m0.id !== 385) continue;
+                    if (!mon || (+m0.rank || 0) > (+mon.rank || 0)) mon = m0;
+                }
+            } catch (e2) { mon = null; }
+        }
+        if (!mon) return { ok: false, reason: 'nomon' };
+        var rank = 0;
+        try {
+            if (typeof g.wishRank === 'function') rank = +g.wishRank(mon) || 0;
+            else rank = +mon.rank || 0;
+        } catch (e3) { rank = +mon.rank || 0; }
+        rank = Math.max(0, Math.min(5, Math.floor(rank)));
+        var S = g.S;
+        var n = 0;
+        try {
+            if (S.wish && S.wish.n != null) n = +S.wish.n || 0;
+            else if (S.pension && S.pension.prep && S.pension.prep.wishes != null) n = +S.pension.prep.wishes || 0;
+        } catch (e4) { n = 0; }
+        if (n < 0) n = 0;
+        var left = null;
+        try { if (typeof g.wishLeft === 'function') left = g.wishLeft(); } catch (e5) { left = null; }
+        var rawGifts = null;
+        try { if (typeof g.wishGifts === 'function') rawGifts = g.wishGifts(rank); } catch (e6) { rawGifts = null; }
+        if (!rawGifts || !rawGifts.length) rawGifts = pcWishPredFallbackGifts(rank);
+        var list = [];
+        for (var j = 0; j < rawGifts.length; j++) {
+            var gg = rawGifts[j];
+            if (!gg || !gg.key) continue;
+            var w = +gg.w || 0;
+            if (!(w > 0)) continue;
+            var o = { key: String(gg.key), n: +gg.n || 1, w: w, pct: gg.pct != null ? Math.max(1, Math.round(+gg.pct)) : Math.max(1, Math.round(w)) };
+            if (gg.t != null) o.t = +gg.t;
+            list.push(o);
+        }
+        if (!list.length) return { ok: false, reason: 'nopool' };
+        var locked = [];
+        try {
+            var nx = typeof g.wishNext === 'function' ? g.wishNext(rank) : null;
+            if (Array.isArray(nx)) {
+                for (var k = 0; k < nx.length; k++) {
+                    var z = nx[k];
+                    if (!z || !z.key) continue;
+                    var lo = { key: String(z.key), n: +z.n || 1 };
+                    if (z.t != null) lo.t = +z.t;
+                    if (z.at != null) lo.at = +z.at;
+                    if (z.why) lo.why = String(z.why);
+                    locked.push(lo);
+                }
+            }
+        } catch (e7) { locked = []; }
+        var seed = '';
+        try {
+            var tr = S.trainer || {};
+            seed = String(tr.since != null ? tr.since : '') + ':' + String(tr.id != null ? tr.id : '');
+        } catch (e8) { seed = ':'; }
+        var total = 0;
+        for (var q = 0; q < list.length; q++) total += list[q].w;
+        if (!(total > 0)) return { ok: false, reason: 'nopool' };
+        var preds = [];
+        for (var step = 0; step < 5; step++) {
+            var H = n + 1 + step;
+            var rnd = pcWishPredZi(seed + '|wish|' + H + '|0');
+            var acc = rnd * total, pick = null, pickIdx = 0;
+            for (var p = 0; p < list.length; p++) {
+                acc -= list[p].w;
+                if (acc < 0) { pick = list[p]; pickIdx = p; break; }
+            }
+            if (!pick) { pick = list[0]; pickIdx = 0; }
+            var pr = { H: H, rnd: rnd, gift: pick, pct: pick.pct, index: pickIdx };
+            if (pick.key === 'egg') {
+                var sp = pcWishPredEggSpecies(H, seed);
+                if (sp) pr.egg = sp;
+            }
+            preds.push(pr);
+        }
+        var hits = {};
+        for (var h = 0; h < preds.length; h++) {
+            var hk = preds[h].gift.key;
+            if (!hits[hk]) hits[hk] = [];
+            hits[hk].push('#' + preds[h].H);
+        }
+        return {
+            ok: true,
+            mon: { uid: mon.uid || '', id: 385, shiny: !!mon.shiny, rank: rank },
+            rank: rank, n: n, left: left, seed: seed, total: total,
+            gifts: list, locked: locked, preds: preds, hits: hits
+        };
+    }
+    function pcWishPredHtml(info) {
+        if (!info || !info.ok || !info.preds || !info.preds.length) return '';
+        var preds = info.preds;
+        var first = preds[0];
+        var rankTxt = info.rank > 0 ? ('等阶 ' + pcWishPredRoman(info.rank)) : '无等阶';
+        var firstName = pcWishPredGiftName(first.gift);
+        if (first.gift.key === 'egg' && first.egg && first.egg.name) {
+            firstName = pcWishPredTr('Œuf chromatique') + '（' + first.egg.name + '）';
+        }
+        var firstIcon = pcWishPredIcon(first.gift);
+        var firstTip = '第 ' + first.H + ' 次许愿按当前奖池（' + rankTxt + '）固定种子推算：'
+            + firstName + '（奖池概率 ' + first.pct + '%，权重 ' + first.gift.w + '/' + info.total + '）。'
+            + '提升等阶或奖池变化后会重新预测。';
+        var html = '<div class="pc-wish-pred" data-pc-wish="1">';
+        html += '<div class="pc-wish-hd"><span class="pc-wish-title"><span class="pc-wish-sig" aria-hidden="true">🔮</span>许愿奖励预测</span>'
+            + '<span class="pc-wish-meta" title="已许愿 ' + info.n + ' 次；按游戏固定种子与当前奖池推算">第 ' + first.H + ' 次 · ' + hEsc(rankTxt) + '</span></div>';
+        html += '<div class="pc-wish-hero" title="' + hEsc(firstTip) + '">'
+            + '<span class="pc-wish-hero-ic">' + (firstIcon ? '<img src="' + hEsc(firstIcon) + '" alt="">' : '<span aria-hidden="true">🎁</span>') + '</span>'
+            + '<span class="pc-wish-hero-txt"><small>下次许愿必得</small><b>' + hEsc(firstName) + '</b></span>'
+            + '<span class="pc-wish-hero-pct" title="当前奖池概率">' + first.pct + '%</span>'
+            + '</div>';
+        if (preds.length > 1) {
+            html += '<div class="pc-wish-future"><span class="pc-wish-future-k">后续预测（按当前奖池）</span><div class="pc-wish-future-list">';
+            for (var i = 1; i < preds.length; i++) {
+                var pr = preds[i];
+                var nm = pcWishPredGiftName(pr.gift);
+                var tip = '第 ' + pr.H + ' 次许愿预测：' + nm + '（当前奖池概率 ' + pr.pct + '%）';
+                if (pr.gift.key === 'egg' && pr.egg && pr.egg.name) tip += '；按当前蛋池推算将孵出：' + pr.egg.name;
+                var ic = pcWishPredIcon(pr.gift);
+                html += '<span class="pc-wish-f" title="' + hEsc(tip) + '"><em>#' + pr.H + '</em>'
+                    + (ic ? '<img src="' + hEsc(ic) + '" alt="">' : '')
+                    + '<i>' + hEsc(nm) + '</i></span>';
+            }
+            html += '</div></div>';
+        }
+        html += '<details class="pc-wish-pool"><summary>当前奖池概率<em>' + info.gifts.length + ' 项 · 合计 ' + Math.round(info.total) + '</em><i class="pc-wish-chev">▸</i></summary><div class="pc-wish-pool-grid">';
+        for (var j = 0; j < info.gifts.length; j++) {
+            var gf = info.gifts[j];
+            var hit = info.hits[gf.key];
+            var gname = pcWishPredGiftName(gf);
+            var gtip = gname + '：概率 ' + gf.pct + '%（权重 ' + gf.w + '/' + info.total + '）';
+            if (hit && hit.length) gtip += '；预测命中：' + hit.join('、');
+            html += '<div class="pc-wish-pool-it' + (hit && hit.length ? ' hit' : '') + '" title="' + hEsc(gtip) + '">'
+                + '<img src="' + hEsc(pcWishPredIcon(gf)) + '" alt="">'
+                + '<span class="pc-wish-pn">' + hEsc(gname) + '</span>'
+                + (hit && hit.length ? '<b class="pc-wish-ph">' + hEsc(hit.join(' ')) + '</b>' : '')
+                + '<span class="pc-wish-pp">' + gf.pct + '%</span></div>';
+        }
+        html += '</div>';
+        if (info.locked && info.locked.length) {
+            var lockTxt = [];
+            for (var k = 0; k < info.locked.length; k++) {
+                var lk = info.locked[k];
+                var lname = pcWishPredGiftName(lk);
+                if (lk.at != null) lockTxt.push(lname + '（等阶 ' + pcWishPredRoman(lk.at) + ' 解锁）');
+                else if (lk.why === 'geode') lockTxt.push(lname + '（地下通道未解锁）');
+                else if (lk.why === 'egg') lockTxt.push(lname + '（孵蛋屋未开放）');
+                else lockTxt.push(lname + '（暂不可得）');
+            }
+            html += '<div class="pc-wish-lock">未计入当前奖池：' + hEsc(lockTxt.join('、')) + '</div>';
+        }
+        html += '</details>';
+        if (first.gift.key === 'egg' && first.egg && first.egg.name) {
+            html += '<p class="pc-wish-note">下次异色蛋按当前蛋池（' + first.egg.total + ' 种）推算将孵出：' + hEsc(first.egg.name) + '。</p>';
+        }
+        html += '<p class="pc-wish-note">按固定种子（训练家编号 + 许愿序号）与当前奖池推算，结果确定；提升等阶或奖池变化（解锁 / 不可得）后会重新预测。</p>';
+        html += '</div>';
+        return html;
+    }
+    function pcWishPredEnsureStyle() {
+        try {
+            if (typeof document === 'undefined' || !document.createElement) return;
+            if (document.getElementById && document.getElementById('pc-wish-pred-style')) return;
+            if (!document.head) return;
+            var st = document.createElement('style');
+            st.id = 'pc-wish-pred-style';
+            st.textContent = PC_WISH_PRED_CSS;
+            document.head.appendChild(st);
+        } catch (e0) { /* ignore */ }
+    }
+    function pcWishPredRefresh() {
+        var info = pcWishPredData();
+        pcWishPredState.last = info;
+        pcWishPredEnsureStyle();
+        var secs = [];
+        try {
+            if (typeof document !== 'undefined' && document.querySelectorAll) {
+                secs = Array.prototype.slice.call(document.querySelectorAll('.wish-sec'));
+            }
+        } catch (e0) { secs = []; }
+        var sig = '';
+        if (info && info.ok) {
+            var sp = [info.n, info.rank, info.seed, info.left, info.total];
+            for (var i = 0; i < info.gifts.length; i++) {
+                var g = info.gifts[i];
+                sp.push(g.key + ':' + g.n + ':' + g.t + ':' + g.w + ':' + g.pct);
+            }
+            for (var j = 0; j < info.locked.length; j++) {
+                var lk = info.locked[j];
+                sp.push('L' + lk.key + ':' + lk.n + ':' + lk.t + ':' + lk.at + ':' + lk.why);
+            }
+            for (var k = 0; k < info.preds.length; k++) {
+                var pr = info.preds[k];
+                sp.push('P' + pr.H + ':' + pr.gift.key + ':' + (pr.egg && pr.egg.name || ''));
+            }
+            sig = sp.join('|');
+        }
+        pcWishPredState.sig = sig;
+        var html = info && info.ok ? pcWishPredHtml(info) : '';
+        for (var s = 0; s < secs.length; s++) {
+            var sec = secs[s];
+            if (!sec) continue;
+            var kids = sec.children || [];
+            var old = null, fold = null;
+            for (var c = 0; c < kids.length; c++) {
+                var kid = kids[c];
+                if (!kid) continue;
+                if (String(kid.className || '').indexOf('pc-wish-pred') >= 0) { if (!old) old = kid; }
+                else if (String(kid.tagName || '').toLowerCase() === 'details' && !fold) fold = kid;
+            }
+            if (!html) {
+                if (old && old.parentNode) { try { old.parentNode.removeChild(old); } catch (e1) { /* ignore */ } }
+                continue;
+            }
+            if (old && old.getAttribute && old.getAttribute('data-sig') === sig) continue;
+            var wasOpen = false;
+            try {
+                var od = old && old.querySelector ? old.querySelector('details.pc-wish-pool') : null;
+                if (od) wasOpen = !!od.open;
+            } catch (e2) { wasOpen = false; }
+            var box = null;
+            try { box = document.createElement('div'); } catch (e3) { box = null; }
+            if (!box) continue;
+            box.className = 'pc-wish-pred';
+            if (box.setAttribute) box.setAttribute('data-sig', sig);
+            box.innerHTML = html;
+            if (wasOpen) {
+                try {
+                    var nd = box.querySelector ? box.querySelector('details.pc-wish-pool') : null;
+                    if (nd) nd.open = true;
+                } catch (e4) { /* ignore */ }
+            }
+            try {
+                if (old && old.parentNode === sec) sec.replaceChild(box, old);
+                else if (fold && fold.parentNode === sec) sec.insertBefore(box, fold);
+                else sec.appendChild(box);
+            } catch (e5) { /* ignore */ }
+        }
+        return info;
+    }
+    function pcWishPredInstall() {
+        if (pcWishPredState.installed) return;
+        pcWishPredState.installed = true;
+        pcWishPredEnsureStyle();
+        try {
+            if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
+                var mo = new MutationObserver(function () {
+                    try {
+                        if (document.hidden) return;
+                        if (pcWishPredState.timer) return;
+                        pcWishPredState.timer = setTimeout(function () {
+                            pcWishPredState.timer = 0;
+                            try { pcWishPredRefresh(); } catch (e0) { /* ignore */ }
+                        }, 80);
+                    } catch (e1) { /* ignore */ }
+                });
+                mo.observe(document.body, { childList: true, subtree: true });
+                pcWishPredState.mo = mo;
+            }
+        } catch (e2) { /* ignore */ }
+        try {
+            pcWishPredState.poll = setInterval(function () {
+                try {
+                    if (!document.hidden) pcWishPredRefresh();
+                } catch (e3) { /* ignore */ }
+            }, 1000);
+        } catch (e4) { /* ignore */ }
+        try { pcWishPredRefresh(); } catch (e5) { /* ignore */ }
+    }
+
+    try {
+        var pcWishPredHost = typeof window !== 'undefined' && window ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+        if (pcWishPredHost) pcWishPredHost.__pcWishPred = {
+            data: pcWishPredData, info: pcWishPredData, html: pcWishPredHtml,
+            refresh: pcWishPredRefresh, install: pcWishPredInstall,
+            roll: pcWishPredZi, label: pcWishPredGiftName, icon: pcWishPredIcon,
+            css: function () { return PC_WISH_PRED_CSS; }
+        };
+    } catch (e) { /* ignore */ }
+
 
     // ---------------------------------------------------------------- 面板
 
