@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.9.1
+// @version      2.9.2
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -648,7 +648,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.9.1';
+    var SCRIPT_VERSION = '2.9.2';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -7326,6 +7326,7 @@
             try { recEmbedStartWatch(); } catch (eWt) { /* ignore */ }
             try { tradeDupInstall(); } catch (eTd) { /* ignore */ }
             try { pcTasteTagInstall(); } catch (ePt) { /* ignore */ }
+            try { pcEnvInstall(); } catch (eEb) { /* ignore */ }
             megaMod = obj.Mega;
             tasteMod = obj.TASTES || null;
             if (Array.isArray(megaMod.DROPS)) {
@@ -13288,6 +13289,432 @@
         var pcTasteHost = typeof window !== 'undefined' && window ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
         if (pcTasteHost) pcTasteHost.__pcTasteTag = {
             info: pcTasteInfo, scan: pcTasteScan, clear: pcTasteClear, install: pcTasteTagInstall
+        };
+    } catch (e) { /* ignore */ }
+
+    // ---------------------------------------------------------------- 顶栏环境信息条
+    // 在游戏顶栏 .tb-sep（弹性空白）与 .tb-acts（助手 / 在线 / 保存 / 设置）之间显示一行只读状态：
+    //   天气（当前地点，优先游戏 WEATHER.current）、时间（DAYTIME 阶段）、季节（DAYTIME.season）、
+    //   潮汐（STORY.tide / lowTide）、月相（LegendZones.moon）。
+    // 纯展示，不读写存档；每秒按游戏时钟刷新，游戏重绘顶栏后自动补挂。
+    var pcEnvBar = { el: null, style: null, mo: null, poll: 0, sig: '', installed: false, info: null };
+    var PC_ENV_WX_ICON = {
+        rain: '🌧️', storm: '⛈️', sun: '☀️', sand: '🏜️', snow: '🌨️', ash: '🌋',
+        fog: '🌫️', blizzard: '❄️', breeze: '🍃', gale: '💨', psyche: '🔮'
+    };
+    var PC_ENV_SEASON_CN = {
+        spring: { name: '春', icon: '🌸' }, summer: { name: '夏', icon: '☀️' },
+        autumn: { name: '秋', icon: '🍂' }, winter: { name: '冬', icon: '❄️' }
+    };
+    var PC_ENV_PHASE_CN = { morning: '早晨', day: '白天', night: '夜晚' };
+    var PC_ENV_MOON_CN = { full: '满月', new: '新月', wane: '亏月', wax: '盈月' };
+    var PC_ENV_MOON_ICON = { full: '🌕', new: '🌑', wane: '🌗', wax: '🌒' };
+    var PC_ENV_CSS = [
+        '#pc-env-bar{flex:none;display:flex;align-items:center;height:var(--control-h,38px);box-sizing:border-box;border:2px solid var(--line,rgba(146,170,212,.32));border-radius:var(--r-pill,999px);background:transparent;color:var(--text-2,#9fb0c9);font:inherit;font-size:var(--fs-caption,12px);line-height:1;white-space:nowrap;overflow:hidden}',
+        '#pc-env-bar .pc-env-it{display:inline-flex;align-items:center;gap:4px;height:100%;padding:0 7px;cursor:default;line-height:1}',
+        '#pc-env-bar .pc-env-it+.pc-env-it{border-left:1px solid var(--line,rgba(146,170,212,.22))}',
+        '#pc-env-bar .pc-env-ic{font-size:13px;line-height:1;flex:none}',
+        '#pc-env-bar .pc-env-v{color:var(--text,#e8eff9);font-weight:700;line-height:1}',
+        '#pc-env-bar .pc-env-sub{color:var(--muted,#8493ad);font-weight:600;font-size:11px;line-height:1;letter-spacing:-.1px}',
+        '@media (max-width:1870px){#pc-env-bar .pc-env-sub{display:none}}',
+        '@media (max-width:1660px){#pc-env-bar{display:none}}'
+    ].join('');
+
+    function pcEnvPad2(n) { return (n < 10 ? '0' : '') + n; }
+    function pcEnvClock(ms) {
+        var d = new Date(ms);
+        return pcEnvPad2(d.getHours()) + ':' + pcEnvPad2(d.getMinutes());
+    }
+    function pcEnvDur(ms) {
+        var s = Math.floor(Math.max(0, +ms || 0) / 1000);
+        var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+        if (h > 0) return h + ':' + pcEnvPad2(m);
+        return m + ':' + pcEnvPad2(sec);
+    }
+    function pcEnvDayDur(ms) {
+        var mins = Math.floor(Math.max(0, +ms || 0) / 60000);
+        var d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
+        if (d > 0) return d + '天' + (h > 0 ? h + '小时' : '');
+        if (h > 0) return h + '小时';
+        return m + '分';
+    }
+    function pcEnvNow() {
+        try {
+            var g = sealMod && sealMod.Game;
+            if (g && typeof g.now === 'function') {
+                var t = +g.now();
+                if (isFinite(t) && t > 0) return t;
+            }
+        } catch (e) { /* ignore */ }
+        return Date.now();
+    }
+    function pcEnvAdv() {
+        try {
+            var g = sealMod && sealMod.Game;
+            if (g && g.S && g.S.adv) return g.S.adv;
+        } catch (e0) { /* ignore */ }
+        try {
+            var a = sealMod && sealMod.Adventure && sealMod.Adventure.state;
+            if (a) return a;
+        } catch (e1) { /* ignore */ }
+        var save = null;
+        try { save = readGameSave(); } catch (e2) { save = null; }
+        return (save && save.adv) || null;
+    }
+    function pcEnvNode(adv) {
+        try {
+            var a = sealMod && sealMod.Adventure && sealMod.Adventure.state;
+            if (a && Array.isArray(a.nodes) && a.node != null && a.nodes[a.node]) return a.nodes[a.node];
+        } catch (e0) { /* ignore */ }
+        try {
+            if (adv && Array.isArray(adv.nodes) && adv.node != null && adv.nodes[adv.node]) return adv.nodes[adv.node];
+        } catch (e1) { /* ignore */ }
+        return null;
+    }
+    function pcEnvWxName(k) {
+        var cn = WEATHER_CN[k] || k;
+        try {
+            var t = sealMod && sealMod.CONFIG && sealMod.CONFIG.WEATHER && sealMod.CONFIG.WEATHER.TYPES && sealMod.CONFIG.WEATHER.TYPES[k];
+            var nm = t && typeof t.name === 'string' ? t.name : '';
+            // 游戏语言为中文时用游戏内译名（如 雷暴 / 大晴天 / 下雪 / 起雾），否则用脚本内置中文名
+            if (nm && /[\u3400-\u9fff]/.test(nm)) return nm;
+        } catch (e) { /* ignore */ }
+        return cn;
+    }
+    function pcEnvWeather(now) {
+        var adv = pcEnvAdv();
+        var node = pcEnvNode(adv);
+        var D = null, W = null;
+        try { D = sealMod && sealMod.DAYTIME; } catch (e0) { /* ignore */ }
+        try { W = sealMod && sealMod.WEATHER; } catch (e1) { /* ignore */ }
+        var out = { has: false, key: null, indoor: false, icon: '🌤️', name: '—', sub: '', title: '' };
+        if (node) {
+            var indoor = false;
+            try { if (D && typeof D.indoorNode === 'function') indoor = !!D.indoorNode(node); } catch (e2) { /* ignore */ }
+            out.indoor = indoor;
+            if (indoor) {
+                out.has = true; out.name = '室内'; out.icon = '🏠';
+            } else {
+                var got = false, k;
+                if (W && typeof W.current === 'function') {
+                    try { k = W.current(node); got = (k !== undefined); } catch (e3) { got = false; }
+                }
+                if (got) {
+                    out.has = true; out.key = k || null;
+                    if (k) { out.name = pcEnvWxName(k); out.icon = PC_ENV_WX_ICON[k] || '🌦️'; }
+                    else { out.name = '无天气'; out.icon = '🌤️'; }
+                } else {
+                    // 游戏天气模块不可用：回退内置近似表（与详情行天气检测同一来源）
+                    try {
+                        var ch = adv && adv.chapter != null ? +adv.chapter : null;
+                        var fb = predWxNowOf(ch, node.name);
+                        if (fb) {
+                            out.has = true; out.key = fb.key || null;
+                            out.name = fb.key ? fb.label : '无天气';
+                            out.icon = fb.key ? (PC_ENV_WX_ICON[fb.key] || '🌦️') : '🌤️';
+                        }
+                    } catch (e4) { /* ignore */ }
+                }
+            }
+        }
+        var place = node && node.name ? predPlaceDisplay(String(node.name)) : '';
+        var t = [];
+        if (place) t.push('当前地点：' + place + (out.indoor ? '（室内）' : ''));
+        if (out.indoor) {
+            t.push('天气：室内，不受天气影响');
+        } else if (out.has) {
+            var slotMs = 3600000;
+            try {
+                var wc = sealMod && sealMod.CONFIG && sealMod.CONFIG.WEATHER;
+                if (wc && +wc.SLOT_MS > 0) slotMs = +wc.SLOT_MS;
+            } catch (e5) { /* ignore */ }
+            var nextAt = (Math.floor(now / slotMs) + 1) * slotMs;
+            t.push('天气：' + out.name + '（每小时整点刷新，下次 ' + pcEnvClock(nextAt) + '）');
+        } else {
+            t.push('天气：暂不可用（等待游戏地点数据）');
+        }
+        out.title = t.join('\n');
+        return out;
+    }
+    function pcEnvTime(now) {
+        var adv = pcEnvAdv();
+        var D = null;
+        try { D = sealMod && sealMod.DAYTIME; } catch (e0) { /* ignore */ }
+        var d = new Date(now);
+        var h = d.getHours();
+        var key = (h >= 20 || h < 8) ? 'night' : (h >= 10 ? 'day' : 'morning');
+        var gIcon = '';
+        if (D && typeof D.phase === 'function') {
+            try {
+                var p = D.phase();
+                if (p && p.key) { key = p.key; gIcon = p.icon || ''; }
+            } catch (e1) { /* ignore */ }
+        }
+        var out = {
+            key: key, icon: gIcon || (key === 'night' ? '🌙' : key === 'morning' ? '🌅' : '☀️'),
+            name: PC_ENV_PHASE_CN[key] || key, forced: false, untilHour: 20,
+            nextAt: 0, nextKey: 'night', nextName: '夜晚', sub: '', title: ''
+        };
+        var forced = false;
+        try { if (D && D.forced) forced = true; } catch (e2) { /* ignore */ }
+        if (!forced) {
+            try {
+                var ch = adv && adv.chapter != null ? +adv.chapter : NaN;
+                var story = sealMod && sealMod.STORY;
+                var cm = isFinite(ch) && story && story.CHAPTERS ? story.CHAPTERS[ch] : null;
+                if (cm && cm.day && !(adv.unlocked > ch)) forced = true;
+            } catch (e3) { /* ignore */ }
+        }
+        out.forced = forced;
+        var u = NaN;
+        if (D && typeof D.until === 'function') {
+            try { u = +D.until(); } catch (e4) { /* ignore */ }
+        }
+        if (!isFinite(u) || u < 0 || u > 23) u = key === 'night' ? 8 : (key === 'morning' ? 10 : 20);
+        out.untilHour = u;
+        var t = new Date(now);
+        t.setHours(u, 0, 0, 0);
+        if (t.getTime() <= now) t.setDate(t.getDate() + 1);
+        out.nextAt = t.getTime();
+        var nk = u === 8 ? 'morning' : (u === 10 ? 'day' : 'night');
+        out.nextKey = nk;
+        out.nextName = PC_ENV_PHASE_CN[nk] || nk;
+        var range = { morning: '08:00–10:00', day: '10:00–20:00', night: '20:00–次日 08:00' };
+        var clock = pcEnvPad2(d.getHours()) + ':' + pcEnvPad2(d.getMinutes()) + ':' + pcEnvPad2(d.getSeconds());
+        var lines = ['当前时间 ' + clock, '昼夜阶段：' + out.name + '（' + (range[key] || '') + '）'];
+        if (forced) {
+            out.sub = '固定';
+            lines.push('本章节固定为白天，不随昼夜变化');
+        } else {
+            out.sub = pcEnvDur(out.nextAt - now) + '后' + out.nextName;
+            var nd = new Date(out.nextAt);
+            var today = nd.getFullYear() === d.getFullYear() && nd.getMonth() === d.getMonth() && nd.getDate() === d.getDate();
+            lines.push('下次切换：' + (today ? '今天' : '明天') + ' ' + pcEnvPad2(nd.getHours()) + ':00 → ' + out.nextName);
+        }
+        out.title = lines.join('\n');
+        return out;
+    }
+    function pcEnvSeason(now) {
+        var D = null;
+        try { D = sealMod && sealMod.DAYTIME; } catch (e0) { /* ignore */ }
+        var SEASONS = ['spring', 'summer', 'autumn', 'winter'];
+        var key = null, until = 0;
+        if (D && typeof D.season === 'function') {
+            try { var s = D.season(now); if (s && s.key) key = s.key; } catch (e1) { /* ignore */ }
+        }
+        if (D && typeof D.seasonUntil === 'function') {
+            try { var u = +D.seasonUntil(now); if (isFinite(u) && u > now) until = u; } catch (e2) { /* ignore */ }
+        }
+        var d = new Date(now);
+        var dayIdx = Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+        if (!key) key = SEASONS[((Math.floor(dayIdx / 3) % 4) + 4) % 4];
+        if (!until) {
+            var q = (Math.floor(dayIdx / 3) + 1) * 3;
+            var g = new Date(q * 86400000);
+            until = new Date(g.getUTCFullYear(), g.getUTCMonth(), g.getUTCDate()).getTime();
+        }
+        var si = SEASONS.indexOf(key);
+        if (si < 0) si = 0;
+        var nk = SEASONS[(si + 1) % 4];
+        var cn = PC_ENV_SEASON_CN[key] || PC_ENV_SEASON_CN[SEASONS[si]];
+        var ncn = PC_ENV_SEASON_CN[nk];
+        var ud = new Date(until);
+        var title = '当前季节：' + cn.name + '季（每 3 天换季）\n' +
+            '下次换季：' + (ud.getMonth() + 1) + '月' + ud.getDate() + '日 00:00 → ' + ncn.name + '季\n' +
+            '换季以当地零点为界，每 3 天轮换一次';
+        return {
+            key: key, icon: cn.icon, name: cn.name + '季', sub: pcEnvDayDur(until - now) + '后换季',
+            title: title, until: until, nextKey: nk, nextName: ncn.name + '季'
+        };
+    }
+    function pcEnvTide(now) {
+        var ST = null;
+        try { ST = sealMod && sealMod.STORY; } catch (e0) { /* ignore */ }
+        var key = null, until = 0, gIcon = '';
+        if (ST && typeof ST.tide === 'function') {
+            try {
+                var t = ST.tide(now);
+                if (t && t.key) { key = t.key; until = +t.until || 0; gIcon = t.icon || ''; }
+            } catch (e1) { /* ignore */ }
+        }
+        var ms = 10800000;
+        try { if (ST && +ST.TIDE_MS > 0) ms = +ST.TIDE_MS; } catch (e2) { /* ignore */ }
+        if (!key) key = (Math.floor(now / ms) % 2 === 0) ? 'tide-low' : 'tide-high';
+        if (!(until > now)) until = (Math.floor(now / ms) + 1) * ms;
+        var low = key === 'tide-low';
+        var name = low ? '退潮' : '涨潮';
+        var icon = gIcon || (low ? '🪨' : '🌊');
+        var nextName = low ? '涨潮' : '退潮';
+        var ud = new Date(until), dn = new Date(now);
+        var nextDay = ud.getDate() !== dn.getDate();
+        var title = '当前潮汐：' + name + '（每 3 小时交替）\n' +
+            '下次' + nextName + '：' + (nextDay ? '次日 ' : '') + pcEnvPad2(ud.getHours()) + ':' + pcEnvPad2(ud.getMinutes()) + '\n' +
+            '部分采集点 / 洞穴区域仅在退潮时可用';
+        return {
+            key: key, low: low, icon: icon, name: name, sub: pcEnvDur(until - now) + '后' + nextName,
+            title: title, until: until, nextName: nextName
+        };
+    }
+    // 游戏 LegendZones：8 天月相周期（满月 2 晚 / 亏月 2 晚 / 新月 2 晚 / 盈月 2 晚），
+    // 日界按游戏写法：把时间减 8 小时后按 Europe/Paris 取日期，再对 8 取模。
+    function pcEnvMoonDay(ms) {
+        try {
+            var parts = new Intl.DateTimeFormat('en-CA', {
+                timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit'
+            }).formatToParts(ms - 28800000);
+            var y = 0, m = 0, d = 0;
+            for (var i = 0; i < parts.length; i++) {
+                var p = parts[i];
+                if (p.type === 'year') y = +p.value;
+                else if (p.type === 'month') m = +p.value;
+                else if (p.type === 'day') d = +p.value;
+            }
+            if (!y || !m || !d) return 0;
+            return ((Math.floor(Date.UTC(y, m - 1, d) / 86400000) % 8) + 8) % 8;
+        } catch (e) { return 0; }
+    }
+    function pcEnvMoon(now) {
+        var L = null;
+        try { L = sealMod && sealMod.LegendZones; } catch (e0) { /* ignore */ }
+        var day = pcEnvMoonDay(now);
+        var key = null, icons = null;
+        if (L && typeof L.moon === 'function') {
+            try { key = L.moon(now); } catch (e1) { /* ignore */ }
+        }
+        if (L && L.MOON_ICON) icons = L.MOON_ICON;
+        if (!key) key = (day === 0 || day === 1) ? 'full' : ((day === 4 || day === 5) ? 'new' : (day < 4 ? 'wane' : 'wax'));
+        var icon = (icons && icons[key]) || PC_ENV_MOON_ICON[key] || '🌙';
+        var name = PC_ENV_MOON_CN[key] || key;
+        function nights(tgt) {
+            var arr = tgt === 'full' ? [0, 1] : [4, 5];
+            for (var g = 0; g < 8; g++) if (arr.indexOf((day + g) % 8) >= 0) return g;
+            return 0;
+        }
+        function when(nn) { return nn === 0 ? '今晚' : (nn === 1 ? '明晚' : nn + ' 晚后'); }
+        var nFull = nights('full'), nNew = nights('new');
+        var tgt = nFull <= nNew ? 'full' : 'new';
+        var n = tgt === 'full' ? nFull : nNew;
+        var tname = PC_ENV_MOON_CN[tgt] || tgt;
+        var sub = (n === 0 ? '今晚' : (n === 1 ? '明晚' : n + '晚后')) + tname;
+        var title = '当前月相：' + name + '（8 天周期，满月 / 新月各持续 2 晚）\n' +
+            '满月：' + when(nFull) + '\n' +
+            '新月：' + when(nNew) + '\n' +
+            '满月之夜可遇克雷色利亚，新月之夜可遇达克莱伊';
+        return { key: key, icon: icon, name: name, sub: sub, title: title, day: day, nFull: nFull, nNew: nNew };
+    }
+    function pcEnvInfo() {
+        var now = pcEnvNow();
+        return {
+            now: now,
+            wx: pcEnvWeather(now),
+            time: pcEnvTime(now),
+            season: pcEnvSeason(now),
+            tide: pcEnvTide(now),
+            moon: pcEnvMoon(now)
+        };
+    }
+    function pcEnvHtml(info) {
+        info = info || pcEnvInfo();
+        var items = [
+            { k: 'wx', ic: info.wx.icon, v: info.wx.name, sub: '', tip: info.wx.title },
+            { k: 'time', ic: info.time.icon, v: info.time.name, sub: info.time.sub, tip: info.time.title },
+            { k: 'season', ic: info.season.icon, v: info.season.name, sub: info.season.sub, tip: info.season.title },
+            { k: 'tide', ic: info.tide.icon, v: info.tide.name, sub: info.tide.sub, tip: info.tide.title },
+            { k: 'moon', ic: info.moon.icon, v: info.moon.name, sub: info.moon.sub, tip: info.moon.title }
+        ];
+        var out = [];
+        for (var i = 0; i < items.length; i++) {
+            var it = items[i];
+            out.push('<span class="pc-env-it pc-env-' + it.k + '" title="' + hEsc(it.tip) + '">' +
+                '<span class="pc-env-ic">' + it.ic + '</span>' +
+                '<span class="pc-env-v">' + hEsc(it.v) + '</span>' +
+                (it.sub ? '<span class="pc-env-sub">' + hEsc(it.sub) + '</span>' : '') +
+                '</span>');
+        }
+        return out.join('');
+    }
+    function pcEnvEnsureStyle() {
+        try {
+            if (pcEnvBar.style && pcEnvBar.style.parentNode) return;
+            if (typeof document === 'undefined' || !document.head || !document.createElement) return;
+            var st = document.getElementById ? document.getElementById('pc-env-style') : null;
+            if (!st) {
+                st = document.createElement('style');
+                st.id = 'pc-env-style';
+                st.textContent = PC_ENV_CSS;
+                document.head.appendChild(st);
+            }
+            pcEnvBar.style = st;
+        } catch (e) { /* ignore */ }
+    }
+    function pcEnvRefresh(force) {
+        var bar = pcEnvBar.el;
+        if (!bar) return null;
+        var info = pcEnvInfo();
+        var html = pcEnvHtml(info);
+        if (force || html !== pcEnvBar.sig) {
+            pcEnvBar.sig = html;
+            bar.innerHTML = html;
+        }
+        pcEnvBar.info = info;
+        return info;
+    }
+    function pcEnvMount() {
+        try {
+            if (typeof document === 'undefined' || !document.createElement) return false;
+            var tb = document.querySelector ? (document.querySelector('#topbar') || document.querySelector('.topbar')) : null;
+            if (!tb || !tb.insertBefore) return false;
+            var acts = null;
+            try { acts = tb.querySelector ? tb.querySelector('.tb-acts') : null; } catch (e0) { acts = null; }
+            if (!acts && typeof document.querySelector === 'function') {
+                try { acts = document.querySelector('#topbar .tb-acts'); } catch (e1) { acts = null; }
+            }
+            var bar = pcEnvBar.el;
+            if (!bar) {
+                bar = document.createElement('div');
+                bar.id = 'pc-env-bar';
+                bar.className = 'pc-env-bar';
+                pcEnvBar.el = bar;
+                pcEnvBar.sig = '';
+            }
+            if (!bar.parentNode || bar.parentNode !== tb) {
+                pcEnvEnsureStyle();
+                if (acts && acts.parentNode === tb) tb.insertBefore(bar, acts);
+                else tb.appendChild(bar);
+            }
+            pcEnvRefresh(true);
+            return true;
+        } catch (e) { return false; }
+    }
+    function pcEnvInstall() {
+        if (pcEnvBar.installed) return;
+        pcEnvBar.installed = true;
+        try {
+            if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
+                pcEnvBar.mo = new MutationObserver(function () {
+                    try {
+                        if (!document.hidden && (!pcEnvBar.el || !pcEnvBar.el.parentNode)) pcEnvMount();
+                    } catch (e0) { /* ignore */ }
+                });
+                // 顶栏自身重绘 / 被替换时补挂（只监听 childList，不监听属性）
+                pcEnvBar.mo.observe(document.body, { childList: true, subtree: true });
+            }
+        } catch (e1) { /* ignore */ }
+        try {
+            pcEnvBar.poll = setInterval(function () {
+                try {
+                    if (document.hidden) return;
+                    if (!pcEnvBar.el || !pcEnvBar.el.parentNode) pcEnvMount();
+                    else pcEnvRefresh(false);
+                } catch (e2) { /* ignore */ }
+            }, 1000);
+        } catch (e3) { /* ignore */ }
+        try { pcEnvMount(); } catch (e4) { /* ignore */ }
+    }
+    try {
+        var pcEnvHost = typeof window !== 'undefined' && window ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+        if (pcEnvHost) pcEnvHost.__pcEnv = {
+            info: pcEnvInfo, html: pcEnvHtml, mount: pcEnvMount, refresh: pcEnvRefresh, install: pcEnvInstall
         };
     } catch (e) { /* ignore */ }
 
