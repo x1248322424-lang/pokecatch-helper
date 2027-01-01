@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.9
+// @version      2.8.10
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -646,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.9';
+    var SCRIPT_VERSION = '2.8.10';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -8890,7 +8890,7 @@
     // 倍率优先读游戏导出 Game.support('eggs')（与开蛋判定同一函数 cl('eggs')），
     // 读不到时按 CONFIG.PENSION.SUPPORTS.eggs.v 与百变怪等级（rank + lift 辅助加成）复算。
     function hatchShinySupport() {
-        var res = { ditto: false, inSupport: false, shiny: false, on: false, mult: 1, lv: -1, source: '' };
+        var res = { ditto: false, inSupport: false, shiny: false, on: false, mult: 1, lv: -1, source: '', diag: '' };
         var g = hatchGame();
         var p = hatchPension();
         var P = hatchPensionCfg() || {};
@@ -8900,17 +8900,49 @@
         try { if (g && g.DITTO != null && isFinite(+g.DITTO)) dittoId = +g.DITTO; } catch (e0) { /* ignore */ }
         var mons = p && Array.isArray(p.mons) ? p.mons : [];
         var dEntry = null, dm = null;
-        for (var i = 0; i < mons.length; i++) {
-            var it = mons[i];
-            if (!it) continue;
-            var mon = it.mon ? it.mon : it;
-            if (!mon || +mon.id !== dittoId) continue;
+        // 1) 优先用游戏导出的 pensionDitto()（= 游戏内部 Mi()）：产蛋写 sd 时判断 Mi()?.shiny 用的就是它，
+        //    与游戏取的是同一函数、同一只百变怪，避免两边筛选顺序不一致时误报「非闪光」。
+        var gameDm = null, hasPensionDitto = false;
+        try {
+            if (g && typeof g.pensionDitto === 'function') {
+                hasPensionDitto = true;
+                var gd = g.pensionDitto();
+                if (gd && typeof gd === 'object' && gd.id != null) gameDm = gd;
+            }
+        } catch (eG) { /* ignore */ }
+        if (gameDm && +gameDm.id === dittoId) {
             res.ditto = true;
-            // 游戏 $r() = mons.filter(n => n.sup)：只有放在辅助位的百变怪才会触发
-            if (it.sup) { res.inSupport = true; dEntry = it; dm = mon; break; }
+            res.inSupport = true;
+            dEntry = gameDm;
+            dm = gameDm;
+        } else {
+            // 2) 回退：与游戏 $r() = mons.filter(n => n.sup) 相同的筛选，取第一只放在辅助位的百变怪
+            for (var i = 0; i < mons.length; i++) {
+                var it = mons[i];
+                if (!it) continue;
+                var mon = it.mon ? it.mon : it;
+                if (!mon || +mon.id !== dittoId) continue;
+                res.ditto = true;
+                if (it.sup) { res.inSupport = true; dEntry = it; dm = mon; break; }
+            }
         }
         if (!dEntry) return res;
         res.shiny = !!dm.shiny;
+        // 诊断串：仅在提示「未生效」时显示在面板上，便于核对存档里的真实字段
+        try {
+            var supTxt = [];
+            for (var di = 0; di < mons.length; di++) {
+                var de = mons[di];
+                if (!de || !de.sup) continue;
+                var dmn = de.mon ? de.mon : de;
+                supTxt.push((dmn && dmn.id != null ? dmn.id : '?') + ':' + (dmn ? (!!dmn.shiny) : '?'));
+            }
+            var eggSup = '';
+            try { eggSup = (g && typeof g.support === 'function') ? String(g.support('eggs')) : '无'; } catch (eS) { eggSup = '读取失败'; }
+            res.diag = 'pensionDitto=' + (hasPensionDitto ? (gameDm ? ((+gameDm.id) + ':' + (!!gameDm.shiny)) : 'null') : '无此接口') +
+                ' · 辅助位=[' + supTxt.join(',') + ']' +
+                ' · support(\'eggs\')=' + eggSup;
+        } catch (eD) { res.diag = ''; }
         var mult = 0;
         if (g && typeof g.support === 'function') {
             try {
@@ -9237,7 +9269,10 @@
             if (next.full) out.push('⚠ 孵化器已满，需先孵出/腾出空位才会产蛋');
             if (next.bx > 0) out.push('神秘果加成：接下来 ' + next.bx + ' 颗蛋蛋闪率 ×' + ((hatchPensionCfg() || {}).SHINY_BERRY_MULT || 2));
             if (next.shinySup && next.shinySup.on) out.push('闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchMultText(next.shinySup.mult) + '（已计入下方阈值）');
-            else if (next.shinySup && next.shinySup.inSupport && !next.shinySup.shiny) out.push('闪光百变怪辅助：未生效（辅助位百变怪不是闪光，无蛋闪加成）');
+            else if (next.shinySup && next.shinySup.inSupport && !next.shinySup.shiny) {
+                out.push('闪光百变怪辅助：未生效（辅助位百变怪不是闪光，无蛋闪加成）');
+                if (next.shinySup.diag) out.push('诊断：' + next.shinySup.diag);
+            }
             else if (next.shinySup && next.shinySup.inSupport) out.push('闪光百变怪辅助：未生效（已识别闪光百变怪，但未读取到加成倍率）');
             else if (next.shinySup && next.shinySup.ditto) out.push('辅助百变怪：未放入辅助位（不提供蛋闪加成）');
             for (var j = 0; j < next.eggs.length; j++) {
@@ -9368,8 +9403,10 @@
                 out.push('<div class="ht-note">闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchEscHtml(hatchMultText(hsup.mult)) + '（已计入预测阈值）</div>');
             } else if (hsup && hsup.inSupport && !hsup.shiny) {
                 out.push('<div class="ht-note">闪光百变怪辅助：未生效（辅助位百变怪非闪光）</div>');
+                if (hsup.diag) out.push('<div class="ht-note">诊断：' + hatchEscHtml(hsup.diag) + '</div>');
             } else if (hsup && hsup.inSupport) {
                 out.push('<div class="ht-note">闪光百变怪辅助：未生效（已识别闪光百变怪，但未读取到加成倍率）</div>');
+                if (hsup.diag) out.push('<div class="ht-note">诊断：' + hatchEscHtml(hsup.diag) + '</div>');
             } else if (hsup && hsup.ditto) {
                 out.push('<div class="ht-note">辅助百变怪：未放入辅助位（不提供蛋闪加成）</div>');
             }
