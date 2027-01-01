@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.8
+// @version      2.8.9
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -646,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.8';
+    var SCRIPT_VERSION = '2.8.9';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -8926,28 +8926,33 @@
                 if (C0 && C0.UNDERGROUND && isFinite(+C0.UNDERGROUND.RANK_MAX)) rankMax = +C0.UNDERGROUND.RANK_MAX;
                 else if (C0 && isFinite(+C0.RANK_MAX)) rankMax = +C0.RANK_MAX;
             } catch (e2) { /* ignore */ }
-            lv = Math.min(rankMax, Math.max(0, Math.floor(+dm.rank || 0)));
+            // 优先用游戏导出的 supportRank（Vl = 等级限制后 + lift，已含比克提尼等邻接加成）
+            var rkGame = false;
             try {
                 if (g && typeof g.supportRank === 'function') {
                     var rk = +g.supportRank(dm);
-                    if (isFinite(rk) && rk >= 0) lv = Math.floor(rk);
+                    if (isFinite(rk) && rk >= 0) { lv = Math.floor(rk); rkGame = true; }
                 }
             } catch (e3) { /* ignore */ }
-            // lift（辅助加成类）相邻时 +v：游戏 Fl() 对 eggs 只在百变怪闪光时兼容
-            try {
-                if (S.lift && Array.isArray(S.lift.mons) && res.shiny) {
-                    var liftFound = false;
-                    for (var j = 0; j < mons.length; j++) {
-                        var le = mons[j];
-                        if (!le || !le.sup) continue;
-                        var lm = le.mon ? le.mon : le;
-                        if (!lm) continue;
-                        if (lm.uid && dm.uid && lm.uid === dm.uid) continue;
-                        if (S.lift.mons.indexOf(+lm.id) >= 0) { liftFound = true; break; }
+            if (!rkGame) {
+                lv = Math.min(rankMax, Math.max(0, Math.floor(+dm.rank || 0)));
+                // lift（辅助加成类）相邻时 +v：游戏 Fl() 对 eggs 只在百变怪闪光时兼容；
+                // 仅在手算等级时补上（supportRank 自带 lift，已用 supportRank 时不能再加一次）
+                try {
+                    if (S.lift && Array.isArray(S.lift.mons) && res.shiny) {
+                        var liftFound = false;
+                        for (var j = 0; j < mons.length; j++) {
+                            var le = mons[j];
+                            if (!le || !le.sup) continue;
+                            var lm = le.mon ? le.mon : le;
+                            if (!lm) continue;
+                            if (lm.uid && dm.uid && lm.uid === dm.uid) continue;
+                            if (S.lift.mons.indexOf(+lm.id) >= 0) { liftFound = true; break; }
+                        }
+                        if (liftFound) lv += (+S.lift.v || 1);
                     }
-                    if (liftFound) lv += (+S.lift.v || 1);
-                }
-            } catch (e4) { /* ignore */ }
+                } catch (e4) { /* ignore */ }
+            }
             res.lv = lv;
             if (v && v.length) {
                 if (lv < 0) lv = 0;
@@ -9232,7 +9237,9 @@
             if (next.full) out.push('⚠ 孵化器已满，需先孵出/腾出空位才会产蛋');
             if (next.bx > 0) out.push('神秘果加成：接下来 ' + next.bx + ' 颗蛋蛋闪率 ×' + ((hatchPensionCfg() || {}).SHINY_BERRY_MULT || 2));
             if (next.shinySup && next.shinySup.on) out.push('闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchMultText(next.shinySup.mult) + '（已计入下方阈值）');
-            else if (next.shinySup && next.shinySup.inSupport) out.push('闪光百变怪辅助：未生效（辅助位百变怪不是闪光，无蛋闪加成）');
+            else if (next.shinySup && next.shinySup.inSupport && !next.shinySup.shiny) out.push('闪光百变怪辅助：未生效（辅助位百变怪不是闪光，无蛋闪加成）');
+            else if (next.shinySup && next.shinySup.inSupport) out.push('闪光百变怪辅助：未生效（已识别闪光百变怪，但未读取到加成倍率）');
+            else if (next.shinySup && next.shinySup.ditto) out.push('辅助百变怪：未放入辅助位（不提供蛋闪加成）');
             for (var j = 0; j < next.eggs.length; j++) {
                 var ne = next.eggs[j];
                 var flash = (ne.shiny ? '蛋闪★' : '非闪') + '（roll ' + hatchRollText(ne.roll) +
@@ -9356,10 +9363,15 @@
                 out.push('<div class="ht-note">神秘果加成：接下来 ' + next.bx + ' 颗蛋闪率 ×' +
                     ((hatchPensionCfg() || {}).SHINY_BERRY_MULT || 2) + '</div>');
             }
-            if (next.shinySup && next.shinySup.on) {
-                out.push('<div class="ht-note">闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchEscHtml(hatchMultText(next.shinySup.mult)) + '（已计入预测阈值）</div>');
-            } else if (next.shinySup && next.shinySup.inSupport) {
+            var hsup = next.shinySup || null;
+            if (hsup && hsup.on) {
+                out.push('<div class="ht-note">闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchEscHtml(hatchMultText(hsup.mult)) + '（已计入预测阈值）</div>');
+            } else if (hsup && hsup.inSupport && !hsup.shiny) {
                 out.push('<div class="ht-note">闪光百变怪辅助：未生效（辅助位百变怪非闪光）</div>');
+            } else if (hsup && hsup.inSupport) {
+                out.push('<div class="ht-note">闪光百变怪辅助：未生效（已识别闪光百变怪，但未读取到加成倍率）</div>');
+            } else if (hsup && hsup.ditto) {
+                out.push('<div class="ht-note">辅助百变怪：未放入辅助位（不提供蛋闪加成）</div>');
             }
             var nrows = [];
             var nextPct = 0, hasNextWait = !!(next.waitMs >= 0);
@@ -17750,6 +17762,15 @@
         setInterval(function () {
             if (panelOpen && activeTab === 'drop') renderPrediction();
         }, 5000);
+        // 孵蛋页驻留时每秒刷新预测：辅助位百变怪 / 辅助等级 / 比克提尼加成变化、蛋到期或新蛋、倒计时都能实时反映。
+        // 此前只在打开面板、切页、拨开关或自动孵蛋动作时渲染，换上百变怪后仍显示旧文案，看起来像「未识别到闪光百变怪」。
+        setInterval(function () {
+            try {
+                if (!panelOpen || activeTab !== 'hatch' || !ui || !ui.hatchPred) return;
+                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+                renderHatch();
+            } catch (e) { /* ignore */ }
+        }, 1000);
     }
 
     // 当前下拉所选的深度段
