@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.15
+// @version      2.8.16
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -648,7 +648,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.15';
+    var SCRIPT_VERSION = '2.8.16';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -12867,11 +12867,11 @@
 
     // ---------------------------------------------------------------- 队伍 / 电脑卡片口味增减角标
     // 在 #team-slots .slot.filled / #pc-grid .pc-cell（以及队伍弹窗 #evt-team / #evt-pc）
-    // 右上角显示每只宝可梦的口味与属性增减（如「辣 攻+10%」「苦 特防−20%」）。
+    // 卡片下方显示每只宝可梦的口味与属性增减（如「辣 攻击+10%」「苦 特防−20%」）。
     // 数值直接调用游戏 TASTES.eff 计算（喜欢 +10% 起、讨厌 −20%），只读 DOM，不改存档。
     var pcTasteTag = { mo: null, poll: 0, timer: 0, style: null, installed: false, active: false };
     var PC_TASTE_FLAVOR = { atk: '辣', def: '酸', spa: '涩', spd: '苦', spe: '甜' };
-    var PC_TASTE_SHORT = { atk: '攻', def: '防', spa: '特攻', spd: '特防', spe: '速' };
+    var PC_TASTE_SHORT = { atk: '攻击', def: '防御', spa: '特攻', spd: '特防', spe: '速度' };
     var PC_TASTE_COLOR = { atk: '#ff8075', def: '#ffd75e', spa: '#69b3ff', spd: '#6de086', spe: '#ff9fd8' };
     var PC_TASTE_SEL = [
         '#team-slots .slot.filled[data-uid]',
@@ -12887,7 +12887,9 @@
         '.pc-taste-tag i{font-style:normal;}',
         '.pc-taste-tag b.up{color:#7ee787;font-weight:800;}',
         '.pc-taste-tag b.dn{color:#ff8080;font-weight:800;}',
-        '.pc-cell:has(.fav-mk)>.pc-taste-tag,.pc-cell:has(.pc-evo)>.pc-taste-tag,.slot.filled:has(.slot-buddy)>.pc-taste-tag{top:22px;}'
+        // 游戏 .slot.filled>*{position:relative} 会把绝对定位改成相对定位，显式抵消 top/right 偏移，
+        // 避免队伍卡片角标被 top:22px 顶出可视区（表现为少了一行）
+        '#team-slots .slot.filled>.pc-taste-tag,#evt-team .slot.filled>.pc-taste-tag{position:relative!important;top:auto!important;right:auto!important;}'
     ].join('');
 
     function pcTastePct(d) {
@@ -12903,7 +12905,8 @@
     }
     function pcTasteDis() {
         var tc = (sealMod && sealMod.CONFIG && sealMod.CONFIG.TASTES) || {};
-        return num(tc.DIS0, REC_TASTE_DEF.DIS0);
+        var v = num(tc.DIS0, 0);
+        return v > 1e-9 ? v : REC_TASTE_DEF.DIS0;
     }
     function pcTasteMon(uid) {
         var G = recGameRef();
@@ -12985,7 +12988,7 @@
             if (card.dataset) delete card.dataset.pcTasteSig;
             return false;
         }
-        if (tag && card.dataset && card.dataset.pcTasteSig === info.sig) return false;
+        if (tag && card.dataset && card.dataset.pcTasteSig === info.sig && tag.innerHTML === info.html) return false;
         pcTasteEnsureStyle();
         if (!tag) {
             try { tag = document.createElement('div'); } catch (e) { return false; }
