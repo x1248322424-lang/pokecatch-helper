@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.10
+// @version      2.8.11
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -646,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.10';
+    var SCRIPT_VERSION = '2.8.11';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -8928,6 +8928,21 @@
         }
         if (!dEntry) return res;
         res.shiny = !!dm.shiny;
+        // 辅助位可能有多只百变怪：游戏产蛋写 sd 只判断 Mi()（= 辅助位列表中 find 到的第一只百变怪）是否闪光，
+        // 若第一只非闪光、后面还有闪光百变怪，support('eggs') 仍会读出闪光那只的倍率，但新蛋实际不会带 sd。
+        // 标记 shinyLater，提示直接告诉用户把非闪光百变怪移出辅助位。
+        try {
+            var dList = [];
+            for (var li = 0; li < mons.length; li++) {
+                var le0 = mons[li];
+                if (!le0 || !le0.sup) continue;
+                var lm0 = le0.mon ? le0.mon : le0;
+                if (!lm0 || +lm0.id !== dittoId) continue;
+                dList.push(!!lm0.shiny);
+            }
+            res.dittoCount = dList.length;
+            res.shinyLater = !res.shiny && dList.indexOf(true) >= 0;
+        } catch (eL) { /* ignore */ }
         // 诊断串：仅在提示「未生效」时显示在面板上，便于核对存档里的真实字段
         try {
             var supTxt = [];
@@ -9270,7 +9285,8 @@
             if (next.bx > 0) out.push('神秘果加成：接下来 ' + next.bx + ' 颗蛋蛋闪率 ×' + ((hatchPensionCfg() || {}).SHINY_BERRY_MULT || 2));
             if (next.shinySup && next.shinySup.on) out.push('闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchMultText(next.shinySup.mult) + '（已计入下方阈值）');
             else if (next.shinySup && next.shinySup.inSupport && !next.shinySup.shiny) {
-                out.push('闪光百变怪辅助：未生效（辅助位百变怪不是闪光，无蛋闪加成）');
+                if (next.shinySup.shinyLater) out.push('闪光百变怪辅助：未生效（辅助位第一只百变怪不是闪光，闪光的那只在后面；游戏只认第一只，请把非闪光百变怪移出辅助位）');
+                else out.push('闪光百变怪辅助：未生效（辅助位百变怪不是闪光，无蛋闪加成）');
                 if (next.shinySup.diag) out.push('诊断：' + next.shinySup.diag);
             }
             else if (next.shinySup && next.shinySup.inSupport) out.push('闪光百变怪辅助：未生效（已识别闪光百变怪，但未读取到加成倍率）');
@@ -9402,7 +9418,8 @@
             if (hsup && hsup.on) {
                 out.push('<div class="ht-note">闪光百变怪辅助：生效中 · 蛋闪率 ×' + hatchEscHtml(hatchMultText(hsup.mult)) + '（已计入预测阈值）</div>');
             } else if (hsup && hsup.inSupport && !hsup.shiny) {
-                out.push('<div class="ht-note">闪光百变怪辅助：未生效（辅助位百变怪非闪光）</div>');
+                if (hsup.shinyLater) out.push('<div class="ht-note">闪光百变怪辅助：未生效（辅助位第一只百变怪非闪光，闪光的那只在后面；游戏只认第一只，请把非闪光百变怪移出辅助位）</div>');
+                else out.push('<div class="ht-note">闪光百变怪辅助：未生效（辅助位百变怪非闪光）</div>');
                 if (hsup.diag) out.push('<div class="ht-note">诊断：' + hatchEscHtml(hsup.diag) + '</div>');
             } else if (hsup && hsup.inSupport) {
                 out.push('<div class="ht-note">闪光百变怪辅助：未生效（已识别闪光百变怪，但未读取到加成倍率）</div>');
