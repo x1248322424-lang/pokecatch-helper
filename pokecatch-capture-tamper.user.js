@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.12
+// @version      2.8.13
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -646,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.12';
+    var SCRIPT_VERSION = '2.8.13';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -2642,6 +2642,8 @@
     function recMegaBaseId(id) {
         var n = +id;
         if (!(n > 70000 && n < 80000)) return 0;
+        // 5 位形态 id 落在该区间内的（71001-71103 南瓜精/南瓜怪人、72001 解放胡帕）不是 Mega
+        if (REC_FORM_NAME_CN && REC_FORM_NAME_CN[n]) return 0;
         var b = Math.floor((n - 70000) / 10);
         return (b >= 1 && b <= 1025) ? b : 0;
     }
@@ -2653,28 +2655,49 @@
         return 'Mega#' + n;
     }
     // 特殊形态（5 位 id = 基础图鉴号×100 + 形态序号，如 64901 水流卡带盖诺赛克特 / 64601 暗黑酋雷姆 / 38601 攻击形态代欧奇希斯）
+    // 官方简中译名与游戏语言包（bundle/lang-zh-Hans）一致：基础名 + 官方形态名
     var REC_FORM_NAME_CN = {
         17201: '刺刺耳皮丘',
-        35101: '飘浮泡泡 (太阳形态)', 35102: '飘浮泡泡 (雨天形态)', 35103: '飘浮泡泡 (雪云形态)',
+        35101: '飘浮泡泡 (太阳的样子)', 35102: '飘浮泡泡 (雨水的样子)', 35103: '飘浮泡泡 (雪云的样子)',
         38601: '代欧奇希斯 (攻击形态)', 38602: '代欧奇希斯 (防御形态)', 38603: '代欧奇希斯 (速度形态)',
-        41301: '结草贵妇 (砂衣)', 41302: '结草贵妇 (垃圾衣)',
-        42301: '海兔兽 (东海)', 47901: '洛托姆 (加热形态)', 47902: '洛托姆 (清洗形态)',
-        47903: '洛托姆 (结冰形态)', 47904: '洛托姆 (旋转形态)', 47905: '洛托姆 (切割形态)',
-        48701: '骑拉帝纳 (起源形态)', 49201: '谢米 (天空形态)',
-        52101: '高傲雉鸡 (雌性)', 55001: '野蛮鲈鱼 (蓝条纹)', 55501: '达摩狒狒 (达摩模式)',
-        58501: '四季鹿 (夏季)', 58502: '四季鹿 (秋季)', 58503: '四季鹿 (冬季)',
-        58601: '萌芽鹿 (夏季)', 58602: '萌芽鹿 (秋季)', 58603: '萌芽鹿 (冬季)',
-        59201: '轻飘飘 (雌性)', 59301: '胖嘟嘟 (雌性)',
-        64101: '龙卷云 (灵兽形态)', 64201: '雷电云 (灵兽形态)', 64501: '土地云 (灵兽形态)',
-        64601: '暗黑酋雷姆', 64602: '焰白酋雷姆', 64801: '美洛耶塔 (舞步形态)',
-        64901: '盖诺赛克特 (水流卡带)', 64902: '盖诺赛克特 (闪电卡带)',
-        64903: '盖诺赛克特 (火焰卡带)', 64904: '盖诺赛克特 (冰冻卡带)',
+        41201: '结草儿 (砂土蓑衣)', 41202: '结草儿 (垃圾蓑衣)',
+        41301: '结草贵妇 (砂土蓑衣)', 41302: '结草贵妇 (垃圾蓑衣)',
         42101: '樱花儿 (晴天形态)',
-        66801: '火炎狮 (雌性)', 669: '花蓓蓓 (红色)', 66901: '花蓓蓓 (黄色)', 66902: '花蓓蓓 (橙色)',
-        66903: '花蓓蓓 (蓝色)', 66904: '花蓓蓓 (白色)',
+        42201: '无壳海兔 (东海)',
+        42301: '海兔兽 (东海)',
+        47901: '洛托姆 (加热形态)', 47902: '洛托姆 (清洗形态)', 47903: '洛托姆 (结冰形态)', 47904: '洛托姆 (旋转形态)', 47905: '洛托姆 (切割形态)',
+        48701: '骑拉帝纳 (起源形态)',
+        49201: '谢米 (天空形态)',
+        49301: '阿尔宙斯 (火)', 49302: '阿尔宙斯 (水)', 49303: '阿尔宙斯 (草)', 49304: '阿尔宙斯 (电)', 49305: '阿尔宙斯 (冰)', 49306: '阿尔宙斯 (格斗)', 49307: '阿尔宙斯 (毒)',
+        49308: '阿尔宙斯 (地面)', 49309: '阿尔宙斯 (飞行)', 49310: '阿尔宙斯 (超能力)', 49311: '阿尔宙斯 (虫)', 49312: '阿尔宙斯 (岩石)', 49313: '阿尔宙斯 (幽灵)', 49314: '阿尔宙斯 (龙)',
+        49315: '阿尔宙斯 (恶)', 49316: '阿尔宙斯 (钢)', 49317: '阿尔宙斯 (妖精)',
+        52101: '高傲雉鸡 (雌性的样子)',
+        55001: '野蛮鲈鱼 (蓝条纹的样子)',
+        55501: '达摩狒狒 (达摩模式)',
+        58501: '四季鹿 (夏天的样子)', 58502: '四季鹿 (秋天的样子)', 58503: '四季鹿 (冬天的样子)',
+        58601: '萌芽鹿 (夏天的样子)', 58602: '萌芽鹿 (秋天的样子)', 58603: '萌芽鹿 (冬天的样子)',
+        59201: '轻飘飘 (雌性的样子)',
+        59301: '胖嘟嘟 (雌性的样子)',
+        64101: '龙卷云 (灵兽形态)',
+        64201: '雷电云 (灵兽形态)',
+        64501: '土地云 (灵兽形态)',
+        64601: '暗黑酋雷姆', 64602: '焰白酋雷姆',
+        64801: '美洛耶塔 (舞步形态)',
+        64901: '盖诺赛克特 (水流卡带)', 64902: '盖诺赛克特 (闪电卡带)', 64903: '盖诺赛克特 (火焰卡带)', 64904: '盖诺赛克特 (冰冻卡带)',
+        66601: '彩粉蝶 (群岛花纹)', 66602: '彩粉蝶 (大陆花纹)', 66603: '彩粉蝶 (高雅花纹)', 66604: '彩粉蝶 (幻彩花纹)', 66605: '彩粉蝶 (庭园花纹)', 66606: '彩粉蝶 (荒野花纹)', 66607: '彩粉蝶 (冰雪花纹)',
+        66608: '彩粉蝶 (热带雨林花纹)', 66609: '彩粉蝶 (大海花纹)', 66610: '彩粉蝶 (摩登花纹)', 66611: '彩粉蝶 (骤雨花纹)', 66612: '彩粉蝶 (大洋花纹)', 66613: '彩粉蝶 (球球花纹)', 66614: '彩粉蝶 (雪国花纹)',
+        66615: '彩粉蝶 (大河花纹)', 66616: '彩粉蝶 (沙尘花纹)', 66617: '彩粉蝶 (热带草原花纹)', 66618: '彩粉蝶 (太阳花纹)', 66619: '彩粉蝶 (雪原花纹)',
+        66801: '火炎狮 (雌性的样子)',
+        66901: '花蓓蓓 (黄花)', 66902: '花蓓蓓 (橙花)', 66903: '花蓓蓓 (蓝花)', 66904: '花蓓蓓 (白花)',
         67001: '花叶蒂 (黄花)', 67002: '花叶蒂 (橙花)', 67003: '花叶蒂 (蓝花)', 67004: '花叶蒂 (白花)',
         67101: '花洁夫人 (黄花)', 67102: '花洁夫人 (橙花)', 67103: '花洁夫人 (蓝花)', 67104: '花洁夫人 (白花)',
-        67801: '超能妙喵 (雌性)', 68101: '坚盾剑怪 (刀剑形态)', 72001: '胡帕 (解放形态)'
+        67601: '多丽米亚 (心形造型)', 67602: '多丽米亚 (星形造型)', 67603: '多丽米亚 (菱形造型)', 67604: '多丽米亚 (淑女造型)', 67605: '多丽米亚 (贵妇造型)', 67606: '多丽米亚 (绅士造型)',
+        67607: '多丽米亚 (女王造型)', 67608: '多丽米亚 (歌舞伎造型)', 67609: '多丽米亚 (国王造型)',
+        67801: '超能妙喵 (雌性的样子)',
+        68101: '坚盾剑怪 (刀剑形态)',
+        71001: '南瓜精 (小尺寸)', 71002: '南瓜精 (大尺寸)', 71003: '南瓜精 (特大尺寸)',
+        71101: '南瓜怪人 (小尺寸)', 71102: '南瓜怪人 (大尺寸)', 71103: '南瓜怪人 (特大尺寸)',
+        72001: '解放胡帕'
     };
     // 未知图腾 28 种形态：201=A，20101–20125=B–Z，20126='!'，20127='?'
     (function () {
@@ -2686,7 +2709,9 @@
     })();
     function recFormBaseId(id) {
         var n = +id;
-        if (!(n >= 10000) || (n > 70000 && n < 80000) || n >= 90000) return 0;
+        if (!(n >= 10000) || n >= 90000) return 0;
+        // 70000-80000 区间多数是 Mega；已登记的 5 位形态 id（71001-71103、72001 等）例外
+        if (n > 70000 && n < 80000 && !(REC_FORM_NAME_CN && REC_FORM_NAME_CN[n])) return 0;
         var b = Math.floor(n / 100), f = n % 100;
         if (f <= 0) return 0;
         return (b >= 1 && b <= 1025) ? b : 0;
@@ -4649,11 +4674,11 @@
     }
     function recMonName(id) {
         var n = +id;
-        if (recMegaBaseId(n) > 0) return recMegaName(n);
         if (REC_FORM_NAME_CN[n]) return REC_FORM_NAME_CN[n];
+        if (recMegaBaseId(n) > 0) return recMegaName(n);
         if (n >= 1 && n <= MON_CN.length) return MON_CN[n - 1];
         var fb = recFormBaseId(n);
-        if (fb > 0 && fb <= MON_CN.length) return MON_CN[fb - 1] + '·形态' + (n % 100);
+        if (fb > 0 && fb <= MON_CN.length) return MON_CN[fb - 1];
         return '#' + n;
     }
 
@@ -9583,9 +9608,12 @@
     }
 
     function hatchMonName(id) {
-        var n = (id >= 1 && id <= MON_CN.length) ? MON_CN[id - 1] : '';
-        if (n) return n;
+        var n = +id;
+        if (n >= 1 && n <= MON_CN.length) return MON_CN[n - 1];
+        if (REC_FORM_NAME_CN[n]) return REC_FORM_NAME_CN[n];
         if (POKE_CN[id]) return POKE_CN[id];
+        var fb = recFormBaseId(n);
+        if (fb > 0 && fb <= MON_CN.length) return MON_CN[fb - 1];
         return id ? ('#' + id) : '未知宝可梦';
     }
 
@@ -18026,10 +18054,10 @@
         var n = +id;
         if (!isFinite(n)) return '';
         if (n >= 1 && n <= MON_CN.length) return MON_CN[n - 1];
-        if (n > 1000) {
-            var bid = Math.floor(n / 100);
-            if (bid >= 1 && bid <= MON_CN.length) return MON_CN[bid - 1] + '·形态' + (n % 100);
-        }
+        if (REC_FORM_NAME_CN[n]) return REC_FORM_NAME_CN[n];
+        if (recMegaBaseId(n) > 0) return recMegaName(n);
+        var fb = recFormBaseId(n);
+        if (fb > 0 && fb <= MON_CN.length) return MON_CN[fb - 1];
         return '';
     }
 
@@ -18849,6 +18877,20 @@
         if (ui) render();
         if (!cfg && !appFile) setTimeout(watch, 250);
     }
+
+    // 调试 / 测试钩子：多形态宝可梦官方简中译名查询（只读）
+    try {
+        var pcNameHost = typeof window !== 'undefined' && window ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+        if (pcNameHost) {
+            pcNameHost.__pcNames = {
+                mon: function (id) { return recMonName(id); },
+                enc: function (id) { return encPokeName(id); },
+                hatch: function (id) { return hatchMonName(id); },
+                formBase: function (id) { return recFormBaseId(id); },
+                megaBase: function (id) { return recMegaBaseId(id); }
+            };
+        }
+    } catch (eNmHost) { /* ignore */ }
 
     if (document.body || document.readyState !== 'loading') {
         mount();
