@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.8.13
+// @version      2.8.14
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -646,7 +646,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.8.13';
+    var SCRIPT_VERSION = '2.8.14';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -2895,6 +2895,66 @@
         }
         return REC_WIN_BANDS[REC_WIN_BANDS.length - 1];
     }
+    // 宝可方块首领阶段表：优先读游戏 BlocBoss.stepsOf(taste)；模块未加载时用 CONFIG.BLOC_BOSS.STEPS 同一份默认表
+    var REC_BLOC_STEPS_DEF = [
+        { lv: 50 }, { lv: 70 }, { lv: 85 }, { lv: 100 },
+        { lv: 100, r: 1 }, { lv: 100, r: 2 }, { lv: 100, r: 3 }, { lv: 100, r: 4 }, { lv: 100, r: 5 },
+        { lv: 100, r: 6 }, { lv: 100, r: 7 }, { lv: 100, r: 8 }, { lv: 100, r: 9 }, { lv: 100, r: 10 }
+    ];
+    var REC_BLOC_MULTI_STEPS_DEF = [
+        { lv: 50 }, { lv: 70 }, { lv: 78 }, { lv: 85 }, { lv: 92 }, { lv: 100 },
+        { lv: 100, r: 1 }, { lv: 100, r: 1.5 }, { lv: 100, r: 2 }, { lv: 100, r: 2.5 },
+        { lv: 100, r: 3 }, { lv: 100, r: 4 }, { lv: 100, r: 5 },
+        { lv: 100, r: 6 }, { lv: 100, r: 7 }, { lv: 100, r: 8 }, { lv: 100, r: 9 }, { lv: 100, r: 10 }
+    ];
+    function recBlocSteps(taste) {
+        try {
+            var B = sealMod && sealMod.BlocBoss;
+            if (B && typeof B.stepsOf === 'function') {
+                var arr = B.stepsOf(taste || 'atk');
+                if (arr && arr.length) return arr;
+            }
+        } catch (e) { /* ignore */ }
+        return (taste === 'all') ? REC_BLOC_MULTI_STEPS_DEF : REC_BLOC_STEPS_DEF;
+    }
+    function recBlocRoman(n) {
+        var ROM = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+        var v = Math.floor(num(n, 0));
+        if (v < 1 || v > ROM.length) return String(n);
+        return ROM[v - 1] + (n % 1 ? '+' : '');
+    }
+    function recBlocStageName(st) {
+        if (!st) return '—';
+        if (st.r != null) return '等阶' + recBlocRoman(st.r);
+        return 'Lv.' + (st.lv != null ? st.lv : '?');
+    }
+    // 把 BlocBoss.plan 的结果翻成阶段口径：到达第几段血条、该段剩余 HP、已突破几段
+    function recBlocStageInfo(bloc, taste) {
+        var b = bloc || {};
+        var steps = recBlocSteps(taste || b.taste);
+        var total = Math.max(1, steps.length);
+        var idx = Math.max(0, Math.min(total - 1, Math.floor(num(b.step, 0))));
+        var cur = steps[idx] || {};
+        var pct = Math.max(0, Math.min(1, num(b.pct, 0)));
+        var cleared = idx;
+        var prog = Math.max(0, Math.min(1, (idx + (b.allKo ? 0 : (1 - pct))) / Math.max(1, total - 1)));
+        var got = 0, rb = 0;
+        try {
+            var pl = b.plan || {};
+            got = Math.max(0, Math.floor(num(pl.got, 0)));
+            rb = Math.max(0, Math.floor(num(pl.rb, 0)));
+        } catch (e) { got = 0; rb = 0; }
+        var dur = num(b.dur, 0);
+        var durTxt = b.allKo ? '全队倒下' : (dur >= 149.5 ? '150 秒时间到' : (dur > 0 ? (Math.round(dur * 10) / 10) + ' 秒结束' : '模拟结束'));
+        var name = recBlocStageName(cur);
+        var endedTxt = durTxt + (pct > 0.0005 ? '，未打穿 ' + name : '');
+        return {
+            idx: idx, total: total, cleared: cleared, pct: pct, dealtPct: 1 - pct,
+            stageName: name, rank: cur.r != null, roman: cur.r != null ? recBlocRoman(cur.r) : '', lv: cur.lv,
+            progressPct: prog * 100, dmg: num(b.dmg, 0), got: got, rb: rb, dur: dur, allKo: !!b.allKo,
+            endedTxt: endedTxt
+        };
+    }
     // 引擎/配置读取（游戏运行时 > CONFIG > 内置默认；任何异常都不影响本地回退）
     function recCfgSrc() {
         try { if (sealMod && sealMod.CONFIG) return sealMod.CONFIG; } catch (e) { /* ignore */ }
@@ -4456,7 +4516,11 @@
         notes.push('敌方等效满编战力 ' + Math.round(enemyPower) + ' · 战力比 ×' + ratio.toFixed(2) +
             (c.bias && engine === 'local' ? ' · 模式修正 ' + (c.bias > 0 ? '+' : '') + c.bias.toFixed(2) : ''));
         if (engine === 'game' && !layer) notes.push('胜率来源：游戏内胜率（' + effRuns + ' 局 · 原始胜率 ' + (num(sim.rawWin, 0) * 100).toFixed(2) + '%）');
-        else if (engine === 'blocPlan') notes.push('宝可方块：150 秒实时模拟（推进 ' + blocPlan.step + ' 阶 / 剩余 HP ' + Math.round(blocPlan.pct * 100) + '%）');
+        else if (engine === 'blocPlan') {
+            var bsNote = recBlocStageInfo(blocPlan);
+            notes.push('宝可方块：150 秒实时模拟（到达 ' + bsNote.stageName + ' · 第 ' + (bsNote.idx + 1) + '/' + bsNote.total + ' 阶段 · 当前阶段剩余 HP ' +
+                Math.round(bsNote.pct * 100) + '% · 已突破 ' + bsNote.cleared + ' 阶段 · ' + bsNote.endedTxt + '）');
+        }
         else if (layer) {
             notes.push('测算来源：' + (layer.source === 'game' ? '游戏引擎' : '本地模拟') + '（' + layer.runs + ' 局）');
             if (layer.exact) notes.push('按本次游戏真实种子精确模拟（1 局即确定结果）');
@@ -4532,6 +4596,27 @@
                 '<div class="rec-win-bar"><i class="' + w.band.cls + '" style="width:' + Math.max(0, Math.min(100, w.pct)).toFixed(1) + '%"></i></div></div></div>' +
                 '<div class="rec-formula">护盾 ' + Math.round(num(w.shield, REC_WORLD_BOSS_HP)) + '（第 ' + num(w.edition, 1) + ' 期 · boost ×' +
                 num(w.boost, 1).toFixed(1) + '）· 区间 ' + w.pctLo.toFixed(1) + '%–' + w.pctHi.toFixed(1) + '%</div>';
+        }
+        if (w.engine === 'blocPlan' && w.bloc) {
+            var bsb = recBlocStageInfo(w.bloc);
+            var bNotesHtml = (w.notes || []).map(function (t) { return '<li>' + hEsc(t) + '</li>'; }).join('');
+            return '<div class="rec-win-top">' +
+                '<div class="rec-win-num fair">' + (bsb.rank ? '<span style="margin-right:2px">等阶</span>' + hEsc(bsb.roman) : '<span style="margin-right:2px">Lv.</span>' + hEsc(bsb.lv)) + '</div>' +
+                '<div class="rec-win-info">' +
+                  '<div class="rec-win-band">到达第 ' + (bsb.idx + 1) + '/' + bsb.total + ' 阶段 · ' + hEsc(bsb.endedTxt) +
+                    '<span class="rec-win-range">BlocBoss.plan · 150 秒实时模拟</span></div>' +
+                  '<div class="rec-win-bar"><i class="fair" style="width:' + Math.max(0, Math.min(100, bsb.progressPct)).toFixed(1) + '%"></i></div>' +
+                '</div></div>' +
+                '<div class="rec-win-stats">' +
+                  '<span class="rec-win-stat"><em>到达阶段</em><b>' + hEsc(bsb.stageName) + '</b></span>' +
+                  '<span class="rec-win-stat"><em>当前阶段剩余</em><b>' + Math.round(bsb.pct * 100) + '%</b></span>' +
+                  '<span class="rec-win-stat"><em>已突破阶段</em><b>' + bsb.cleared + ' / ' + (bsb.total - 1) + '</b></span>' +
+                  '<span class="rec-win-stat"><em>总伤害</em><b>' + recFmtWan(bsb.dmg) + '</b></span>' +
+                  '<span class="rec-win-stat"><em>宝可方块</em><b>' + bsb.got + (bsb.rb ? ' + 彩虹 ' + bsb.rb : '') + '</b></span>' +
+                '</div>' +
+                '<div class="rec-formula">宝可方块首领战没有胜负：进度 ' + bsb.progressPct.toFixed(1) + '% 是按 ' + (bsb.total - 1) + ' 段血条折算的推进度（' +
+                bsb.cleared + ' 段已突破 + 当前段已打掉 ' + Math.round((1 - bsb.pct) * 100) + '%），不是胜率</div>' +
+                (bNotesHtml ? '<ul class="rec-notes">' + bNotesHtml + '</ul>' : '');
         }
         var pctNum = Math.round(Math.max(0, Math.min(1, w.p)) * 1000) / 10;
         var pctTxt = recWinPctTxt(w.p);
@@ -6345,6 +6430,10 @@
             if (win && win.ok && win.pending) msg += ' · 目标达成测算中…';
             else if (win && win.ok && !win.special && win.layer) msg += ' · 目标达成率 ' + recWinPctTxt(win.p) + '%';
             else if (win && win.ok && win.special === 'worldboss') msg += ' · 三日破盾 ' + win.pct.toFixed(1) + '%';
+            else if (win && win.ok && win.engine === 'blocPlan' && win.bloc) {
+                var bsm = recBlocStageInfo(win.bloc);
+                msg += ' · 150 秒模拟到达 ' + bsm.stageName + '（第 ' + (bsm.idx + 1) + '/' + bsm.total + ' 阶段，剩余 HP ' + Math.round(bsm.pct * 100) + '%）';
+            }
             else if (win && win.ok) msg += ' · 胜率 ' + recWinPctTxt(win.p) + '%';
         }
         if (ui.recMsg) ui.recMsg.textContent = msg;
@@ -15524,6 +15613,27 @@
                 fc.predTone = tAchBase >= tAchTgt - 1e-9 ? 'ok' : 'warn';
                 if (layerT.fallbackNote) fc.noCache = true;
             }
+        } else if (mk === 'bloc' && picked.length && win && win.ok && win.engine === 'blocPlan' && win.bloc) {
+            // 宝可方块：150 秒实时模拟没有胜负，按阶段口径展示（到达哪段血条 / 当前段剩余 HP / 已突破阶段）
+            var bsf = recBlocStageInfo(win.bloc);
+            var blocTasteF = win.bloc.taste || (setup.blocResolved && setup.blocResolved.taste) || 'atk';
+            fc.kind = 'floor';
+            fc.title = '宝可方块首领 · #' + win.bloc.boss + ' ' + recMonName(win.bloc.boss) + ' [' + (REC_BLOC_TASTE_LABEL[blocTasteF] || blocTasteF) + '] · 150 秒实时战' + recTag;
+            fc.predLabel = '150 秒模拟 · 到达阶段';
+            fc.predPct = bsf.stageName;
+            fc.predFill = Math.max(0, Math.min(100, bsf.progressPct));
+            fc.predTone = bsf.allKo ? 'warn' : '';
+            var bParts = [];
+            bParts.push('到达 <b>' + hEsc(bsf.stageName) + '</b>（第 ' + (bsf.idx + 1) + '/' + bsf.total + ' 阶段）');
+            bParts.push('当前阶段剩余 HP <b>' + Math.round(bsf.pct * 100) + '%</b>');
+            bParts.push('已突破 <b>' + bsf.cleared + '</b> 阶段');
+            bParts.push('总伤害 <b>' + recFmtWan(bsf.dmg) + '</b>');
+            bParts.push('宝可方块 <b>' + bsf.got + '</b>' + (bsf.rb ? '（彩虹 ' + bsf.rb + '）' : ''));
+            bParts.push('推荐 <b>' + picked.length + '/' + teamSize + '</b> 只');
+            bParts.push(hEsc(bsf.endedTxt));
+            fc.metricsHtml = bParts.join(sep()) +
+                '<div class="rec-formula">150 秒实时模拟（同游戏 BlocBoss.plan 引擎 · 1 次随机样本）：宝可方块战没有胜负，进度 ' +
+                bsf.progressPct.toFixed(1) + '% 是按 ' + (bsf.total - 1) + ' 段血条折算的推进度，不是胜率</div>';
         } else {
             // 其余模式：胜率/层数目标预测 + 模式化文案
             var mname = (setup.mode && setup.mode.name) || mk;
