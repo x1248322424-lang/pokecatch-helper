@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.9.6
+// @version      3.0.1
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -642,13 +642,12 @@
     var missed = false;    // 超时仍未截获配置对象
     var appFile = '';      // 当前加载的 app.<hash>.js（仅诊断显示）
     var activeTab = 'cap';
-    var activeCat = 'mod';      // 一级分类：pred 预测 / loop 循环 / mod 修改
-    var lastModTab = 'cap';     // 各分类最近停留的二级页签
-    var lastPredTab = 'drop';
-    var lastTeamTab = 'team';
+    var activeCat = 'mod';
+    var lastModTab = 'cap';
+    var lastAutoTab = 'farm';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.9.6';
+    var SCRIPT_VERSION = '3.0.1';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -998,7 +997,7 @@
         ["481:481","sinnoh",7,"游走神兽 艾姆利多 (Lv.100)"],
         ["641:641","unova",7,"游走神兽 龙卷云 (Lv.100)"],
         ["642:642","unova",7,"游走神兽 雷电云 (Lv.100)"],
-        ["493:493","sinnoh",8,"阿尔宙斯 (Lv.100) [世界首领] @ 起始之间"]
+        ["493:493","sinnoh",14,"阿尔宙斯 (Lv.100) [世界首领] @ 起始之间"]
     ];
     // 超级团体战·传说区域：key mega_id region flags（1 可异色✦） desc
     var REC_MEGA_ZONES = [
@@ -1785,8 +1784,13 @@
         return s || '无属性克制优势';
     }
     // 目标克制加成：本系属性对目标属性的最高倍率 → ×(1 + 0.18×(倍率−1))；完全打不动 ×0.7
-    function recEffBonus(sp, targetTypes) {
+    // 世界首领阿尔宙斯三属性阶段：对齐游戏 WorldBoss.typeMul（只按第二盾首属性判定）→ 地面 / 超能力 ×1.5
+    function recEffBonus(sp, targetTypes, wbArcTrio) {
         if (!sp || !targetTypes || !targetTypes.length) return 1;
+        if (wbArcTrio) {
+            var gIdx = recTypeIdx('ground'), pIdx = recTypeIdx('psychic');
+            return (sp.types.indexOf(gIdx) >= 0 || sp.types.indexOf(pIdx) >= 0) ? 1.5 : 1;
+        }
         var eff = recTypeEff(sp.types, targetTypes);
         if (eff <= 0) return 0.7;
         return 1 + 0.18 * Math.min(4, eff - 1);
@@ -1915,12 +1919,33 @@
             T.types = leSp ? leSp.types.slice() : [];
             T.bossIds = [lelf.foeId];
             T.level = 100;
+            // 世界首领阿尔宙斯改版后：第二盾三属性（毒 / 一般 / 电），血量倍率走 trioHp，
+            // 选队加成按 WorldBoss.typeMul（仅以 second.type 判定 → 地面 / 超能力 ×1.5）
+            var wbTrio = null;
+            if (lelf.foeId === 493) {
+                try {
+                    var WBt = sealMod && sealMod.WorldBoss;
+                    if (WBt && typeof WBt.trio === 'function') {
+                        var trTypes = WBt.trio();
+                        if (trTypes && trTypes.length) wbTrio = trTypes.slice();
+                    }
+                } catch (eWbt) { /* ignore */ }
+            }
+            if (wbTrio && wbTrio.length) {
+                setup.wbArcTrio = { types: wbTrio.slice(), type: wbTrio[0] };
+                T.types = wbTrio.map(function (t) { return recTypeIdx(t); }).filter(function (t) { return t >= 0; });
+                if (!T.types.length && leSp) T.types = leSp.types.slice();
+            }
             T.notes = [
                 '对手：' + lelf.desc + (leSp ? ' · 属性 ' + recTypeNames(leSp.types) : '') + ' · 等级 Lv.100',
                 '精英阶 ' + letLbl + (leTier === 6 ? '（✦ 异色阶：按 5 阶等阶 + 异色面板 + 异色倍率测算）' : '') + '：对手等阶 +' + Math.min(5, leTier) + '（按实际 BOX 等阶与属性克制评分）',
                 '限带 1 只传说宝可梦：' + recCapText(setup.maxLegends),
                 lelf.hasAura ? '区域内传说精英：对手带升阶光环（按实际 BOX 等阶评分）' : '无区域升阶光环'
             ];
+            if (wbTrio && wbTrio.length) {
+                T.notes.push('世界首领第二盾三属性：' + wbTrio.join(' / ') + ' · 选队加成按 ' + wbTrio[0] + ' 判定（地面 / 超能力 ×1.5）');
+                T.notes.push('世界首领精英须逐阶完成 I→V 后才开放 ✦ 异色阶（每胜 1% 捕获，1 传 1 Mega，己方阿尔宙斯不可出战）');
+            }
         } else if (modeKey === 'raid') {
             var rSub = o.raidSub === 'fete15' ? 'fete15' : 'shiny';
             var rType = recTypeKeyOk(o.raidType) ? o.raidType : 'water';
@@ -2246,7 +2271,9 @@
         }
 
         // 目标属性克制文案
-        T.effText = recEffText(T.types);
+        T.effText = (setup.wbArcTrio && setup.wbArcTrio.types && setup.wbArcTrio.types.length)
+            ? ('三属性 ' + setup.wbArcTrio.types.join(' / ') + ' · 选队加成（按 ' + setup.wbArcTrio.type + '）：地面 / 超能力 ×1.5')
+            : recEffText(T.types);
         // 章节阶段串（地区开荒演进）
         if (setup.milestones) {
             T.extra = '阶段节点：' + setup.milestones.map(function (c) { return c.t.replace(/^\[(\d+)\]\s*/, '#$1 '); }).join(' → ');
@@ -3848,13 +3875,15 @@
         return Math.max(1, 1 + (isFinite(per) ? per : 0.7) * (teamN - 1));
     }
 
+    // 世界首领第二盾 hpx 缓存（实时模块短暂不可用时仍按当期三属性倍率回退）
+    var recWbArcTrioHpCache = null;
     // 读取游戏传说区域 knobs（自定义 Boss 的 hp/power 倍率）
     function recLegendKnobs(modeKey, setup) {
         var out = { hp: 1, power: 1, source: '', chroma: false, foeId: 0 };
         try {
             var lz = sealMod && sealMod.LegendZones;
-            if (!lz) return out;
             var o = (setup && setup.opts) || {};
+            if (modeKey === 'legend_elite') out.chroma = recClampInt(o.legendEliteTier, 1, 6, 1) === 6;
             var zoneId = 0, foeId = 0;
             if (modeKey === 'legend_capture') {
                 var lf = recLegendInfo(o.legendKey);
@@ -3868,7 +3897,7 @@
             }
             out.foeId = foeId || 0;
             if (!zoneId) return out;
-            if (modeKey === 'legend_elite' && typeof lz.eliteKnobs === 'function') {
+            if (lz && modeKey === 'legend_elite' && typeof lz.eliteKnobs === 'function') {
                 var leRawTier = recClampInt(o.legendEliteTier, 1, 6, 1);
                 var leChroma = leRawTier === 6;
                 // 游戏内异色阶（✦）= zone.elite 仍为 5 阶，另带 chroma 标记（eliteKnobs 第 4 参）
@@ -3879,16 +3908,41 @@
                     if (isFinite(+ek.hp)) out.hp = Math.max(0.1, +ek.hp);
                     if (isFinite(+ek.power)) out.power = Math.max(0.1, +ek.power);
                     out.source = 'LegendZones.eliteKnobs';
+                    if (foeId === 493) {
+                        try {
+                            var WBc = sealMod && sealMod.WorldBoss;
+                            var cacheHpx = WBc && typeof WBc.trioHp === 'function' ? WBc.trioHp() : null;
+                            if (cacheHpx && cacheHpx.length >= 4) recWbArcTrioHpCache = cacheHpx.slice();
+                        } catch (eCache) { /* ignore */ }
+                    }
                     return out;
                 }
             }
-            if (typeof lz.knobs === 'function') {
+            if (lz && typeof lz.knobs === 'function') {
                 var k = lz.knobs(zoneId, foeId);
                 if (k && typeof k === 'object') {
                     if (isFinite(+k.hp)) out.hp = Math.max(0.1, +k.hp);
                     if (isFinite(+k.power)) out.power = Math.max(0.1, +k.power);
                     if (isFinite(+k.hp) || isFinite(+k.power)) out.source = 'LegendZones.knobs';
                 }
+            }
+            // 世界首领阿尔宙斯精英/异色：读取不到实时 eliteKnobs 时按游戏 trioHp × wt/we 同规则回退
+            // （LegendZones.eliteKnobs 的 ls.wb && WorldBoss.trio() 分支；wt/we 与线上 0.6.42 一致）
+            if (modeKey === 'legend_elite' && foeId === 493 && out.source !== 'LegendZones.eliteKnobs') {
+                var wbKn = out.chroma ? 5 : recClampInt(o.legendEliteTier, 1, 5, 1) - 1;
+                var wt = [1.6, 1.41, 1.25, 1.11, 1, 1];
+                var we = [0.505, 0.618, 0.767, 0.877, 0.96, 0.885];
+                var hpx = recWbArcTrioHpCache || [1.28, 1.64, 1.18, 1.27];
+                try {
+                    var WBh = sealMod && sealMod.WorldBoss;
+                    if (WBh && typeof WBh.trioHp === 'function') {
+                        var liveHpx = WBh.trioHp();
+                        if (liveHpx && liveHpx.length >= 4) { hpx = liveHpx; recWbArcTrioHpCache = liveHpx.slice(); }
+                    }
+                } catch (eHpx) { /* ignore */ }
+                out.hp = Math.max(0.1, (+hpx[out.chroma ? 0 : 1] || 1) * wt[wbKn]);
+                out.power = Math.max(0.1, (+hpx[out.chroma ? 2 : 3] || 1) * we[wbKn]);
+                out.source = 'WorldBoss.trioHp';
             }
         } catch (e) { /* ignore */ }
         return out;
@@ -4682,7 +4736,7 @@
         var score = off * w.off + bulk * w.bulk + stats.spe * w.spd;
         var eff;
         if (ctx.ugPool && ctx.ugPool.length) eff = recUgEffBonus(sp, ctx.ugPool);
-        else eff = (ctx.targetTypes && ctx.targetTypes.length) ? recEffBonus(sp, ctx.targetTypes) : 1;
+        else eff = (ctx.targetTypes && ctx.targetTypes.length) ? recEffBonus(sp, ctx.targetTypes, !!(ctx.setup && ctx.setup.wbArcTrio)) : 1;
         score *= eff;
         return { score: score, power: off, stats: stats, total: total, eff: eff };
     }
@@ -12183,14 +12237,14 @@
         if (when === 'day' || when === 'night') {
             var isDay = d.getHours() >= 8 && d.getHours() < 20;
             var cur = isDay ? 'day' : 'night';
-            var curLabel = isDay ? '白天' : '夜晚';
+            var dayLabel = isDay ? '白天' : '夜晚';
             var reqLabel = when === 'day' ? '白天' : '夜晚';
-            if (cur === when) return { ok: true, warn: false, type: 'daynight', text: '当前 ' + curLabel + '（' + hh + '），符合要求' };
+            if (cur === when) return { ok: true, warn: false, type: 'daynight', text: '当前 ' + dayLabel + '（' + hh + '），符合要求' };
             var at = new Date(nowMs);
             at.setHours(when === 'day' ? 8 : 20, 0, 0, 0);
             if (at.getTime() <= nowMs) at.setDate(at.getDate() + 1);
             var pt = predWxDayLabel(at.getTime(), nowMs) + ' ' + predPad2(at.getHours()) + ':00（' + reqLabel + '）';
-            return { ok: false, warn: true, type: 'daynight', text: '当前 ' + curLabel + '（' + hh + '），需要 ' + reqLabel + ' · 最近可用：' + pt };
+            return { ok: false, warn: true, type: 'daynight', text: '当前 ' + dayLabel + '（' + hh + '），需要 ' + reqLabel + ' · 最近可用：' + pt };
         }
         var reqWx = WEATHER_CN[when] || when;
         var places = job && job.places ? job.places : [];
@@ -13569,7 +13623,7 @@
             } else if (existing.parentNode !== top) {
                 try { top.appendChild(existing); } catch (e6) { /* ignore */ }
             }
-            if (existing) {
+            if (existing && existing.title !== tip) {
                 try { existing.title = tip; } catch (e7) { /* ignore */ }
             }
         }
@@ -13583,14 +13637,35 @@
         pcLoopMarkEnsureStyle();
         try {
             if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
-                var mo = new MutationObserver(function () {
+                var mo = new MutationObserver(function (records) {
                     try {
-                        if (document.hidden) return;
-                        if (pcLoopMarkState.timer) return;
-                        pcLoopMarkState.timer = setTimeout(function () {
+                        if (document.hidden || pcLoopMarkState.timer) return;
+                        var relevant = false;
+                        for (var i = 0; i < records.length && !relevant; i++) {
+                            var r = records[i], target = r.target;
+                            var el = target && (target.nodeType === 1 ? target : target.parentElement);
+                            if (el && el.closest && el.closest('.pg-regions')) {
+                                // Ignore insertion of our own badge.
+                                if (!r.removedNodes.length && r.addedNodes.length &&
+                                    Array.prototype.every.call(r.addedNodes, function (n) {
+                                        return n.nodeType === 1 && n.classList && n.classList.contains('pc-loop-tag');
+                                    })) continue;
+                                relevant = true;
+                            }
+                            for (var j = 0; j < r.addedNodes.length && !relevant; j++) {
+                                var n = r.addedNodes[j];
+                                if (n.nodeType === 1 && ((n.matches && n.matches('.pg-regions')) ||
+                                    (n.querySelector && n.querySelector('.pg-regions')))) relevant = true;
+                            }
+                        }
+                        if (!relevant) return;
+                        // Restore badges before the next paint after cards are replaced.
+                        var schedule = typeof requestAnimationFrame === 'function'
+                            ? requestAnimationFrame : function (fn) { return setTimeout(fn, 0); };
+                        pcLoopMarkState.timer = schedule(function () {
                             pcLoopMarkState.timer = 0;
                             try { pcLoopMarkRefresh(); } catch (e0) { /* ignore */ }
-                        }, 80);
+                        });
                     } catch (e1) { /* ignore */ }
                 });
                 mo.observe(document.body, { childList: true, subtree: true });
@@ -13600,9 +13675,9 @@
         try {
             pcLoopMarkState.poll = setInterval(function () {
                 try {
-                    if (!document.hidden) pcLoopMarkRefresh();
+                    if (!document.hidden && document.querySelector('.pg-regions')) pcLoopMarkRefresh();
                 } catch (e3) { /* ignore */ }
-            }, 1000);
+            }, 3000);
         } catch (e4) { /* ignore */ }
         try { pcLoopMarkRefresh(); } catch (e5) { /* ignore */ }
     }
@@ -14919,7 +14994,9 @@
                 if (leRow) {
                     if (o.legendEliteKey !== leRow.key) { o.legendEliteKey = leRow.key; dirty = true; }
                     var leMax = leRow.hasChroma ? 6 : 5;
-                    var leTier = recClampInt(oRaw.elite, 1, leMax, 1);
+                    // 世界首领 ✦ 异色阶：游戏传 elite=5、stage=6 / label 含 ✦，对应脚本第 6 阶
+                    var leChromaWb = leRow.foeId === 493 && ((+oRaw.stage === 6) || /✨/.test(String(oRaw.label == null ? '' : oRaw.label)));
+                    var leTier = leChromaWb ? 6 : recClampInt(oRaw.elite, 1, leMax, 1);
                     if (+o.legendEliteTier !== leTier) { o.legendEliteTier = leTier; dirty = true; }
                 }
             } else if (mk === 'legend_capture') {
@@ -14984,6 +15061,7 @@
     }
 
     function recEmbedOnEvtOpen(key, opts, foeArg) {
+        recEmbed.ugProgress = 0;
         recEmbed.key = String(key == null ? '' : key);
         recEmbed.opts = opts || null;
         recEmbed.foeArg = foeArg;
@@ -17466,6 +17544,20 @@
                 if (note.style) note.style.display = 'none';
             }
         }
+        if (v && v.setup && v.setup.modeKey === 'underground' && !hidePred && fc) {
+            if (anyLive) {
+                if (!recEmbed.live) recEmbed.ugProgress = 0;
+                predFill = recEmbedUgProgress(predFill);
+                predPctTxt = predFill.toFixed(1) + '%';
+            } else if (/^\d+(?:\.\d+)?%$/.test(predPctTxt)) {
+                // Keep achievement separate from computation progress.
+                metTxt += '<div class="rec-formula">目标达成度 ' + hEsc(predPctTxt) + '</div>';
+                predFill = 100;
+                predPctTxt = '100%';
+                predLabelTxt = '计算完成';
+                recEmbed.ugProgress = 0;
+            }
+        }
         if (metrics) metrics.innerHTML = metTxt;
         if (predBox && predBox.style) predBox.style.display = hidePred ? 'none' : '';
         if (!hidePred) {
@@ -17495,6 +17587,14 @@
         var setup = v.setup, tier = v.tier, save = v.save;
         var rStart = recUgResolveStart(save, setup);
         var thKey = (setup.ugResolved && setup.ugResolved.themeKey) || (recUgThemeInfo(setup.opts && setup.opts.ugTheme) || REC_UG_THEMES[0])[0];
+        var pick = null;
+        try { pick = recUgPickStatus(setup, (v.plan && v.plan.rows) || [], tier, save); } catch (eP) { pick = null; }
+        if (pick && pick.state === 'run') {
+            var ev = Math.max(0, num(pick.evals, 0));
+            var tot = Math.max(1, num(pick.total, 0));
+            var pkFill = Math.max(60, Math.min(99, 60 + ev / tot * 39));
+            return { label: '', pct: pkFill.toFixed(1) + '%', fill: pkFill, metrics: '' };
+        }
         var store = null;
         try { store = recUgRealSim(setup, picked, thKey, rStart.start, tier, save); } catch (eS) { store = null; }
         if (store && store.state === 'run') {
@@ -17506,22 +17606,22 @@
             fill = Math.max(0, Math.min(99, fill));
             return { label: '', pct: fill.toFixed(1) + '%', fill: fill, metrics: '' };
         }
-        var pick = null;
-        try { pick = recUgPickStatus(setup, (v.plan && v.plan.rows) || [], tier, save); } catch (eP) { pick = null; }
-        if (pick && pick.state === 'run') {
-            var ev = Math.max(0, num(pick.evals, 0));
-            var tot = Math.max(1, num(pick.total, 0));
-            var pkFill = Math.max(60, Math.min(99, 60 + ev / tot * 39));
-            return { label: '', pct: pkFill.toFixed(1) + '%', fill: pkFill, metrics: '' };
-        }
         return { finished: true };
     }
     // 轮询只刷新进度条与进度文案（不整块重绘，避免打断悬停 / 详情）；全部算完后触发一次完整渲染
+    function recEmbedUgProgress(value) {
+        var n = Math.max(0, Math.min(100, num(value, 0)));
+        recEmbed.ugProgress = Math.max(recEmbed.ugProgress || 0, n);
+        return recEmbed.ugProgress;
+    }
     function recEmbedLiveTick() {
         if (!recEmbed.root || !recEmbed.root.getElementById) return;
         var pr = recEmbedLiveProbe();
         if (!pr) { recEmbed.live = false; return; }
         if (pr.finished) { recEmbed.live = false; recEmbedRender(); return; }
+        var progress = recEmbedUgProgress(pr.fill);
+        pr.fill = progress;
+        pr.pct = progress.toFixed(1) + '%';
         var root = recEmbed.root;
         var box = root.getElementById('recEvtPred');
         var label = root.getElementById('recEvtPredLabel');
@@ -17543,7 +17643,6 @@
 
     function recEmbedRender() {
         if (!recEmbed.ui || !recEmbed.open) return;
-        recEmbed.live = false;
         try {
             recWithUi(recEmbed.ui, function () {
                 renderTeamFor();
@@ -17574,8 +17673,8 @@
             '*{box-sizing:border-box}',
             '.wrap{--bg:#0a111c;--bg-2:#0d1523;--surface:#121c2c;--surface-2:#172338;--surface-3:#1d2b43;--line:rgba(146,170,212,.14);--line-2:rgba(146,170,212,.27);--txt:#e8eff9;--txt-2:#c2cfe4;--muted:#93a5c0;--faint:#697b99;--accent:#5b9bf5;--accent-2:#3a76d2;--accent-soft:rgba(91,155,245,.14);--accent-line:rgba(91,155,245,.42);--ok:#4fd598;--ok-soft:rgba(79,213,152,.12);--ok-line:rgba(79,213,152,.36);--warn:#f0b45f;--warn-soft:rgba(240,180,95,.12);--warn-line:rgba(240,180,95,.34);--bad:#ef7d7d;--r-lg:14px;--r-md:10px;--r-sm:7px;--r-xs:5px;font:12.5px/1.5 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--txt);position:relative;-webkit-font-smoothing:antialiased;--ctl-w:128px}',
             'button{font-family:inherit}',
-            '.panel{position:fixed;right:16px;top:64px;width:min(404px,calc(100vw - 24px));max-height:calc(100vh - 80px);overflow-y:auto;pointer-events:auto;padding:12px;border-radius:var(--r-lg);border:1px solid var(--line-2);background:linear-gradient(180deg,#0c1424 0,#0a111c 140px);box-shadow:0 18px 50px rgba(0,0,0,.58);display:none;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}',
-            '.panel.open{display:block;animation:pcIn .16s ease-out}',
+            '.panel{position:fixed;right:16px;top:64px;width:min(460px,calc(100vw - 24px));max-height:calc(100vh - 80px);overflow:hidden;pointer-events:auto;border-radius:var(--r-lg);border:1px solid var(--line-2);background:var(--bg);box-shadow:0 18px 50px rgba(0,0,0,.58);display:none}',
+            '.panel.open{display:flex;flex-direction:column;animation:pcIn .16s ease-out}',
             '@keyframes pcIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}',
             '.panel::-webkit-scrollbar{width:6px}',
             '.panel::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:3px}',
@@ -17583,7 +17682,7 @@
             '.head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:-12px -12px 10px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--bg-2);border-radius:var(--r-lg) var(--r-lg) 0 0;position:relative}',
             '.brand{display:flex;align-items:center;gap:7px;min-width:0}',
             '.brand-ico{width:20px;height:20px;object-fit:contain;image-rendering:pixelated;flex:none}',
-            '.brand-txt{display:flex;align-items:center;min-width:0}',
+            '.brand-txt{display:flex;flex:1;flex-direction:column;align-items:flex-start;gap:1px;min-width:0;line-height:1.25}',
             '.ttl{font-weight:700;font-size:13px;letter-spacing:.02em;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
             '.sub{display:none}',
             '.cats{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;margin-bottom:8px;padding:3px;background:var(--bg-2);border:1px solid var(--line);border-radius:var(--r-md)}',
@@ -17600,7 +17699,7 @@
             '.tab:hover{background:rgba(255,255,255,.05);color:var(--txt)}',
             '.tab.active{background:var(--surface-3);color:#fff;border-color:var(--accent-line);font-weight:600;box-shadow:inset 0 0 0 1px var(--accent-line)}',
             '.tab.active img{opacity:1}',
-            '.sub3-tabs{display:none;grid-template-columns:repeat(auto-fit,minmax(68px,1fr));gap:3px;margin-top:6px;padding-top:6px;border-top:1px solid var(--line);margin:0 0 8px;padding:3px;border-radius:var(--r-sm);background:rgba(255,255,255,.02);border:1px solid var(--line)}',
+            '.sub3-tabs{display:none;gap:3px;margin:0 0 8px;padding:3px;border-radius:var(--r-sm);background:rgba(255,255,255,.02);border:1px solid var(--line)}',
             '.sub3-tabs.active{display:flex}',
             '.tab3{display:flex;align-items:center;justify-content:center;height:24px;padding:0 4px;border-radius:var(--r-xs);border:0;background:transparent;color:var(--muted);font-size:11px;line-height:1.2;font-family:inherit;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,border-color .15s;flex:1;gap:3px;font-weight:500}',
             '.tab3:hover{background:rgba(255,255,255,.05);color:var(--txt)}',
@@ -17617,7 +17716,7 @@
             '.swrow{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:42px;padding:7px 10px;border-radius:var(--r-md);background:var(--surface);border:1px solid var(--line);margin-bottom:8px}',
             '.card .swrow{margin:6px -2px;padding:7px 8px;background:rgba(255,255,255,.02);border-color:transparent;min-height:0}',
             '.swrow.dis{opacity:.45}',
-            '', '.row.dis{opacity:.42;pointer-events:none}',
+            '.row.dis{opacity:.42;pointer-events:none}',
             '.swrow .lab{display:flex;align-items:flex-start;gap:1px;flex-wrap:wrap;font-size:12px;font-weight:600;color:var(--txt);min-width:0;flex:1;flex-direction:column;line-height:1.35}',
             '.lab-ico{width:16px;height:16px;object-fit:contain;image-rendering:pixelated;flex:none;display:none}',
             '.swrow .lab small,.k small{display:block;margin-top:1px;font-size:10.5px;font-weight:400;color:var(--muted);line-height:1.4}',
@@ -18029,12 +18128,44 @@
             '.head::after{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:linear-gradient(90deg,var(--accent),#7fd6ff 42%,rgba(127,214,255,0));opacity:.85}',
             '.brand{flex:1;gap:8px}',
             '.brand-logo{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:none;border-radius:9px;border:1px solid var(--accent-line);background:linear-gradient(160deg,var(--accent-soft),rgba(255,255,255,.02));box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}',
-            '.brand-txt{flex:1;flex-direction:column;align-items:flex-start;gap:0;min-width:0;line-height:1.25}',
             '.brand-txt .ttl{max-width:100%}',
             '.brand-sub{font-size:9px;font-weight:600;letter-spacing:.08em;color:var(--muted);white-space:nowrap}',
             '.ver-chip{display:inline-flex;align-items:center;height:18px;padding:0 7px;flex:none;border-radius:999px;border:1px solid var(--accent-line);background:var(--accent-soft);color:#bcd8ff;font:600 9.5px/1 ui-monospace,Consolas,monospace;letter-spacing:.02em;cursor:pointer;transition:background .15s,color .15s,border-color .15s}',
             '.ver-chip:hover{background:rgba(91,155,245,.24);color:#fff;border-color:#7db2ff}',
             '.upd-btn{flex:none}',
+            '.panel-top{flex:none;padding:0 14px 10px;background:var(--bg-2);border-bottom:1px solid var(--line-2)}',
+            '.panel .head{margin:0 -14px 10px;padding:14px;gap:10px;border-radius:0;border-bottom:1px solid var(--line)}',
+            '.panel .brand-logo{width:34px;height:34px;border-radius:10px}',
+            '.panel .ttl{font-size:15px}',
+            '.panel .brand-sub{font-size:10px}',
+            '.panel .cats{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:4px;margin:0 0 7px;background:var(--bg);border-radius:10px}',
+            '.panel .cat{height:34px;border-radius:7px;font-size:13px}',
+            '.panel .tabs{margin:0}',
+            '.panel .sub-tabs{padding:2px 0 0;background:transparent;border:0;gap:4px}',
+            '.panel .sub-tabs.active{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}',
+            '.panel #subAuto.active{grid-template-columns:repeat(2,minmax(0,1fr))}',
+            '.panel .sub3-tabs.active{flex-wrap:wrap}',
+            '.panel .tab img,.panel .cat img{width:28px;height:28px;margin:0;opacity:1;object-fit:contain;image-rendering:pixelated}',
+            '.panel #tabTaste img,#tabHatch img{width:32px;height:32px}',
+            '.panel #tabEnc img,.panel #tabFarm img,.panel #catAuto img{width:22px;height:22px;margin:0 3px}',
+            '.panel .tab3 img{width:20px;height:20px;margin:0;opacity:1;object-fit:contain;image-rendering:pixelated}',
+            '.panel .tab{min-width:0;height:36px;gap:4px;padding:0 4px;font-size:12px}',
+            '.panel .cat{gap:5px}',
+            '@media (max-width:390px){.panel .sub-tabs.active{grid-template-columns:repeat(3,minmax(0,1fr))}.panel #subAuto.active{grid-template-columns:repeat(2,minmax(0,1fr))}}',
+            '.panel .tab,.panel .tab3{flex:1 0 auto;min-height:29px;border-radius:6px}',
+            '.panel .tab.active,.panel .tab3.active{background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent-line)}',
+            '.panel-content{min-height:0;overflow-y:auto;padding:12px 14px 14px;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}',
+            '.panel .status{padding:7px 10px;margin-bottom:12px}',
+            '.panel .section-label{margin:12px 0 6px;padding:0 0 0 8px;border-left:3px solid var(--accent);color:var(--txt-2);font-size:12px;font-weight:700;line-height:1.5}',
+            '.panel .card{padding:3px 12px;margin-bottom:10px}',
+            '.panel .row{min-height:42px;gap:12px}',
+            '.panel .swrow{margin-bottom:10px}',
+            '.panel .btns{gap:8px}',
+            '.panel .btns button{height:36px}',
+            '.panel #dropActions[hidden]{display:none}',
+            '@media (max-height:420px){.panel.open{display:block;overflow-y:auto}.panel-content{overflow:visible}}',
+            '.panel button:focus-visible,.panel .sw input:focus-visible+.sl{outline:2px solid var(--accent);outline-offset:2px}',
+            '@media (prefers-reduced-motion:reduce){.panel.open{animation:none}.panel button,.panel .sl,.panel .sl:before{transition:none}}',
             // ---- 分类导航 / 分区标题 / 卡片装饰 ----
             '.cats{box-shadow:inset 0 1px 0 rgba(255,255,255,.03)}',
             '.cat.active{background:linear-gradient(180deg,rgba(91,155,245,.24),rgba(91,155,245,.10));box-shadow:inset 0 0 0 1px rgba(127,178,255,.18),0 1px 0 rgba(0,0,0,.2)}',
@@ -18267,6 +18398,7 @@
             '</style>',
             '<div class="wrap">',
             '  <div class="panel" id="panel">',
+            '    <div class="panel-top">',
             '    <div class="head">',
             '      <div class="brand">',
             '        <span class="brand-logo"><img class="brand-ico" src="' + ASSET_BASE + 'items/poke-ball.png" alt=""></span>',
@@ -18279,27 +18411,27 @@
             '      <button type="button" class="upd-btn" id="updBtn" title="当前 v' + SCRIPT_VERSION + ' · 打开更新页面检查新版本">脚本更新</button>',
             '      <div class="upd-toast" id="updToast" role="status" aria-live="polite"></div>',
             '    </div>',
-            '    <div class="cats" id="catBar">',
-            '      <button type="button" class="cat" id="catPred" data-cat="pred" title="预测">' + secIco('ui/mega-symbol.png') + '预测</button>',
-            '      <button type="button" class="cat" id="catLoop" data-cat="loop" title="循环">' + secIco('ui/tallgrass-icon.png') + '循环</button>',
-            '      <button type="button" class="cat active" id="catMod" data-cat="mod" title="修改">' + secIco('items/poke-ball.png') + '修改</button>',
-            '    </div>',
-            '    <div class="tabs" id="tabBar">',
-            '      <div class="sub-tabs" id="subPred" data-cat="pred">',
-            '        <button type="button" class="tab" id="tabDrop">' + secIco('ui/underground/geode-rare.png') + '掉落</button>',
-            '        <button type="button" class="tab" id="tabHatch">' + secIco('items/mystery-egg.png') + '孵蛋</button>',
-            '      </div>',
-            '      <div class="sub-tabs" id="subLoop" data-cat="loop">',
-            '        <button type="button" class="tab" id="tabFarm">' + secIco('ui/tallgrass-icon.png') + '循环</button>',
-            '      </div>',
+            '    <nav class="cats" id="catBar" aria-label="功能分类">',
+            '      <button type="button" class="cat active" id="catMod" data-cat="mod" title="调整游戏数值与规则">' + secIco('items/poke-ball.png') + '游戏调整</button>',
+            '      <button type="button" class="cat" id="catAuto" data-cat="auto" title="自动循环与孵蛋">' + secIco('ui/tallgrass-icon.png') + '自动化</button>',
+            '    </nav>',
+            '    <nav class="tabs" id="tabBar" aria-label="分类章节">',
             '      <div class="sub-tabs active" id="subMod" data-cat="mod">',
             '        <button type="button" class="tab active" id="tabCap">' + secIco('items/poke-ball.png') + '捕捉</button>',
-            '        <button type="button" class="tab" id="tabXp">' + secIco('items/rare-candy.png') + '经验</button>',
-            '        <button type="button" class="tab" id="tabEnc">' + secIco('ui/shiny-charm.png') + '遭遇</button>',
+            '        <button type="button" class="tab" id="tabXp">' + secIco('ui/exp-share.png') + '经验</button>',
+            '        <button type="button" class="tab" id="tabEnc">' + secIco('ui/tallgrass-icon.png') + '遭遇</button>',
+            '        <button type="button" class="tab" id="tabDrop">' + secIco('ui/nav-mega.png') + 'Mega 石</button>',
+            '        <button type="button" class="tab" id="tabUg">' + secIco('ui/explorer-kit.png') + '地下通道</button>',
             '        <button type="button" class="tab" id="tabTaste">' + secIco('items/mystery-candy.png') + '口味</button>',
-            '        <button type="button" class="tab" id="tabCasino">' + secIco('ui/mega-symbol.png') + '游戏城</button>',
+            '        <button type="button" class="tab" id="tabCasino">' + secIco('ui/coin-case.png') + '游戏城</button>',
             '      </div>',
+            '      <div class="sub-tabs" id="subAuto" data-cat="auto">',
+            '        <button type="button" class="tab" id="tabFarm">' + secIco('ui/tallgrass-icon.png') + '定点循环</button>',
+            '        <button type="button" class="tab" id="tabHatch">' + secIco('items/mystery-egg.png') + '孵蛋</button>',
+            '      </div>',
+            '    </nav>',
             '    </div>',
+            '    <div class="panel-content">',
             '    <div class="status" id="status">等待游戏配置</div>',
             '    <div class="diag" id="diag"></div>',
             // ---------------- 捕捉页
@@ -18308,11 +18440,13 @@
             '        <span class="lab">启用捕捉修改</span>',
             '        <label class="sw" title="捕捉开关"><input type="checkbox" id="capOn"><span class="sl"></span></label>',
             '      </div>',
+            '      <h3 class="section-label">基础捕捉参数</h3>',
             '      <div class="card">',
             '        <div class="row"><span class="k">普通捕捉加成<small>255 = 必中</small></span><select id="bonus">' + optHtml(BONUS_OPTS, function (v) { return v === 255 ? '255（必中）' : String(v); }) + '</select></div>',
             '        <div class="row"><span class="k">捕捉概率上限<small>原版 1</small></span><select id="max">' + optHtml(CAPMAX_OPTS) + '</select></div>',
             '        <div class="row"><span class="k">传说 / 幻兽<small>255 = 必中</small></span><select id="legend">' + optHtml(LEGEND_OPTS, function (v) { return v === 255 ? '255（必中）' : String(v); }) + '</select></div>',
             '      </div>',
+            '      <h3 class="section-label">特殊战斗</h3>',
             '      <div class="card">',
             '        <div class="row"><span class="k">游走神兽捕捉 %<small>原版 <span class="ov" id="ovRoam">4</span>%</small></span><select id="roamPct">' + optHtml(PCT_OPTS.roam, '%') + '</select></div>',
             '        <div class="row"><span class="k">世界 Boss 捕捉 %<small>原版 <span class="ov" id="ovWorld">1</span>%</small></span><select id="worldPct">' + optHtml(PCT_OPTS.world, '%') + '</select></div>',
@@ -18320,6 +18454,7 @@
             '        <div class="row"><span class="k">团队战保底次数<small>原版 <span class="ov" id="ovPity">150</span> 次</small></span><select id="raidPity">' + optHtml(PITY_OPTS, function (v) { return v + ' 次' + (v === 2 ? '（推荐）' : v === 150 ? '（原版）' : ''); }) + '</select></div>',
             '        <div class="row"><span class="k">炫彩精英捕捉 %<small>原版 <span class="ov" id="ovChroma">1</span>%</small></span><select id="chromaPct">' + optHtml(PCT_OPTS.chroma, '%') + '</select></div>',
             '      </div>',
+            '      <h3 class="section-label">固定捕获率</h3>',
             '      <div class="swrow" id="swrowFixed">',
             '        <span class="lab">修改固定捕获率战斗</span>',
             '        <label class="sw" title="固定捕获率战斗开关"><input type="checkbox" id="fixedOn"><span class="sl"></span></label>',
@@ -18358,11 +18493,11 @@
             '        <label class="sw" title="遭遇开关"><input type="checkbox" id="encOn"><span class="sl"></span></label>',
             '      </div>',
             '      <div class="sub3-tabs active" id="sub3Enc" data-pane="enc">',
-            '        <button type="button" class="tab3 active" data-s3="cur">' + secIco('ui/town-map.png') + '当前地点</button>',
+            '        <button type="button" class="tab3 active" data-s3="cur">' + secIco('ui/tallgrass-icon.png') + '当前地点</button>',
             '        <button type="button" class="tab3" data-s3="rate">' + secIco('ui/shiny-charm.png') + '异色</button>',
             '        <button type="button" class="tab3" data-s3="species">' + secIco('pokemon/25.png') + '按宝可梦</button>',
-            '        <button type="button" class="tab3" data-s3="loc">' + secIco('ui/tallgrass-icon.png') + '按地点</button>',
-            '        <button type="button" class="tab3" data-s3="rare" title="稀有出现概率">' + secIco('ui/underground/geode-rare.png') + '稀有</button>',
+            '        <button type="button" class="tab3" data-s3="loc">' + secIco('ui/town-map.png') + '按地点</button>',
+            '        <button type="button" class="tab3" data-s3="rare" title="稀有出现概率">' + secIco('ui/medal-silver.png') + '稀有</button>',
             '      </div>',
             '      <div class="s3-pane active" data-s3-pane="enc" data-s3="cur">',
             '        <div class="sec-h"><span class="sec-title">' + secIco('ui/town-map.png') + '当前地点宝可梦概率</span><span class="enc-cur-meta" id="encCurMeta">读取中</span><button type="button" class="mini ghost" id="encCurRefresh" title="重新读取当前地点">↻ 刷新</button></div>',
@@ -18418,17 +18553,18 @@
             '        <div class="btns"><button type="button" id="encRareOrig">全部还原</button></div>',
             '      </div>',
             '    </div>',
-            // ---------------- 掉落页（三级：预测 / 掉率 / 章节 Boss / 地下通道）
-            '    <div class="pane" id="paneDrop">',
+            '    <div id="dropShared" hidden>',
             '      <div class="swrow" id="swrowDrop">',
-            '        <span class="lab">启用掉落修改</span>',
-            '        <label class="sw" title="掉落开关"><input type="checkbox" id="dropOn"><span class="sl"></span></label>',
+            '        <span class="lab">启用掉落修改<small>同时作用于 Mega 石和地下通道</small></span>',
+            '        <label class="sw" title="共用掉落开关"><input type="checkbox" id="dropOn"><span class="sl"></span></label>',
             '      </div>',
+            '    </div>',
+            // ---------------- Mega 石页
+            '    <div class="pane" id="paneDrop">',
             '      <div class="sub3-tabs active" id="sub3Drop" data-pane="drop">',
-            '        <button type="button" class="tab3 active" data-s3="pred">' + secIco('ui/mega-symbol.png') + '预测</button>',
-            '        <button type="button" class="tab3" data-s3="rate">' + secIco('ui/underground/geode-rare.png') + '掉率</button>',
-            '        <button type="button" class="tab3" data-s3="boss">' + secIco('ui/underground/geode-legendary.png') + '章节 Boss</button>',
-            '        <button type="button" class="tab3" data-s3="ug">' + secIco('ui/town-map.png') + '地下通道</button>',
+            '        <button type="button" class="tab3 active" data-s3="pred">' + secIco('ui/nav-mega.png') + '预测</button>',
+            '        <button type="button" class="tab3" data-s3="rate">' + secIco('ui/mega-symbol.png') + '掉率</button>',
+            '        <button type="button" class="tab3" data-s3="boss">' + secIco('ui/elite-v.png') + '章节 Boss</button>',
             '      </div>',
             '      <div class="s3-pane active" data-s3-pane="drop" data-s3="pred">',
             '        <div class="pred-box" id="predBox">',
@@ -18465,7 +18601,8 @@
             '          <button type="button" id="bossGemFollow">全部跟随全局</button>',
             '        </div>',
             '      </div>',
-            '      <div class="s3-pane" data-s3-pane="drop" data-s3="ug">',
+            '    </div>',
+            '    <div class="pane" id="paneUg">',
             '        <div class="sec-h"><span class="sec-title">' + secIco('ui/underground/geode-rare.png') + '地下通道掉落</span></div>',
             '        <div class="card">',
             '          <div class="row"><span class="k">全局掉落倍率<small>原版 ×<span class="ov" id="ovUgLoot">1.2</span></small></span><select id="ugLootMult">' + optHtml(UG_LOOT_OPTS, function (v) { return '×' + v; }) + '</select></div>',
@@ -18485,11 +18622,10 @@
                     '<span class="ugp" id="ugP_' + it.id + '">—</span>' +
                     '<input type="number" class="ugw" id="ugW_' + it.id + '" data-ug="' + it.id + '" step="any" min="0"></div>';
             }).join('') + '</div>',
-            '      </div>',
-            '      <div class="btns drop-acts" style="margin-top:10px">',
-            '        <button type="button" class="primary" id="dropPreset">拉满掉率</button>',
-            '        <button type="button" id="dropOrig">原始数值</button>',
-            '      </div>',
+            '    </div>',
+            '    <div class="btns drop-acts" id="dropActions" style="margin-top:10px" hidden>',
+            '      <button type="button" class="primary" id="dropPreset">全部掉落拉满</button>',
+            '      <button type="button" id="dropOrig">还原全部掉落</button>',
             '    </div>',
             // ---------------- 定点循环页
             '    <div class="pane" id="paneFarm">',
@@ -18529,10 +18665,12 @@
             '    </div>',
             // ---------------- 口味页
             '    <div class="pane" id="paneTaste">',
+            '      <h3 class="section-label">卡片显示</h3>',
             '      <div class="swrow" id="swrowTasteCard">',
             '        <span class="lab">队伍 / 电脑卡片显示口味增减<small>卡片右上角显示口味与属性变化（如 辣 攻+10% / 苦 特防−20%）</small></span>',
             '        <label class="sw" title="卡片口味增减显示开关"><input type="checkbox" id="tasteCardOn"><span class="sl"></span></label>',
             '      </div>',
+            '      <h3 class="section-label">口味固定</h3>',
             '      <div class="swrow" id="swrowTaste">',
             '        <span class="lab">固定为想要的口味</span>',
             '        <label class="sw" title="口味固定开关"><input type="checkbox" id="tasteOn"><span class="sl"></span></label>',
@@ -18554,6 +18692,7 @@
                 }).join('') + '</select>',
             '        </div>',
             '      </div>',
+            '      <h3 class="section-label">彩色宝可方块增强</h3>',
             '      <div class="swrow" id="swrowTasteBoost">',
             '        <span class="lab">彩色宝可方块增强<small>每次使用彩色方块提升更多（原版每次 +1 点，满 25 点 = +20%）</small></span>',
             '        <label class="sw" title="彩色宝可方块增强开关"><input type="checkbox" id="tasteBoostOn"><span class="sl"></span></label>',
@@ -18568,9 +18707,9 @@
             // ---------------- 游戏城页（三级：老虎机 / 弹珠台 / 推币机）
             '    <div class="pane" id="paneCasino">',
             '      <div class="sub3-tabs active" id="sub3Casino" data-pane="casino">',
-            '        <button type="button" class="tab3 active" data-s3="slot">' + secIco('items/poke-ball.png') + '老虎机</button>',
-            '        <button type="button" class="tab3" data-s3="pachi">' + secIco('ui/sparkle.svg') + '弹珠台</button>',
-            '        <button type="button" class="tab3" data-s3="push">' + secIco('ui/underground/geode-rare.png') + '推币机</button>',
+            '        <button type="button" class="tab3 active" data-s3="slot">' + secIco('ui/coin-case.png') + '老虎机</button>',
+            '        <button type="button" class="tab3" data-s3="pachi">' + secIco('items/poke-ball.png') + '弹珠台</button>',
+            '        <button type="button" class="tab3" data-s3="push">' + secIco('ui/nugget.png') + '推币机</button>',
             '      </div>',
             '      <div class="s3-pane active" data-s3-pane="casino" data-s3="slot">',
             '        <div class="swrow" id="swrowSlot">',
@@ -18658,6 +18797,7 @@
             '      <div class="ht-card ht-log" id="hatchInfo"></div>',
             '    </div>',
             '    <div class="panel-foot"><span class="foot-dot"></span><span>PokeCatch 助手 · 仅本地生效</span><span class="foot-sp"></span><span class="foot-ver" id="verFoot" title="当前脚本版本 v' + SCRIPT_VERSION + ' · 点击查看">v' + SCRIPT_VERSION + '</span></div>',
+            '    </div>',
             '  </div>',
             '</div>'
         ]).join('');
@@ -18679,15 +18819,10 @@
             tabTaste: root.getElementById('tabTaste'),
             tabCasino: root.getElementById('tabCasino'),
             tabHatch: root.getElementById('tabHatch'),
-            catPred: root.getElementById('catPred'),
-            catLoop: root.getElementById('catLoop'),
-            catTeam: root.getElementById('catTeam'),
             catMod: root.getElementById('catMod'),
-            tabBar: root.getElementById('tabBar'),
-            subPred: root.getElementById('subPred'),
-            subLoop: root.getElementById('subLoop'),
-            subTeam: root.getElementById('subTeam'),
+            catAuto: root.getElementById('catAuto'),
             subMod: root.getElementById('subMod'),
+            subAuto: root.getElementById('subAuto'),
             sub3Team: root.getElementById('sub3Team'),
             tabTeam: root.getElementById('tabTeam'),
             tabBox: root.getElementById('tabBox'),
@@ -18725,6 +18860,10 @@
             paneXp: root.getElementById('paneXp'),
             paneEnc: root.getElementById('paneEnc'),
             paneDrop: root.getElementById('paneDrop'),
+            paneUg: root.getElementById('paneUg'),
+            dropShared: root.getElementById('dropShared'),
+            dropActions: root.getElementById('dropActions'),
+            tabUg: root.getElementById('tabUg'),
             paneFarm: root.getElementById('paneFarm'),
             paneTaste: root.getElementById('paneTaste'),
             paneCasino: root.getElementById('paneCasino'),
@@ -18921,80 +19060,71 @@
             });
         } catch (e) { /* ignore */ }
 
-        // 功能分类：助手面板只保留「预测 / 修改」；配队面板已移除（推荐配队在游戏队伍弹窗内嵌）
-        // 下方保留 team / box 的旧页签映射与事件，仅当对应元素存在时生效（真实 DOM 已无这些节点）
+        // 按主要操作目的分类，预测内容保留在对应功能页。
         var CAT_OF_TAB = {
-            cap: 'mod', xp: 'mod', enc: 'mod', taste: 'mod', casino: 'mod',
-            drop: 'pred', hatch: 'pred',
-            farm: 'loop', team: 'team', box: 'team'
+            cap: 'mod', xp: 'mod', enc: 'mod', drop: 'mod', ug: 'mod', taste: 'mod', casino: 'mod',
+            farm: 'auto', hatch: 'auto'
         };
         var TAB_BTN = {
-            cap: 'tabCap', xp: 'tabXp', enc: 'tabEnc', drop: 'tabDrop', farm: 'tabFarm',
-            taste: 'tabTaste', casino: 'tabCasino', hatch: 'tabHatch', team: 'tabTeam', box: 'tabBox'
+            cap: 'tabCap', xp: 'tabXp', enc: 'tabEnc', drop: 'tabDrop', ug: 'tabUg',
+            taste: 'tabTaste', casino: 'tabCasino', farm: 'tabFarm', hatch: 'tabHatch'
         };
         var TAB_PANE = {
-            cap: 'paneCap', xp: 'paneXp', enc: 'paneEnc', drop: 'paneDrop', farm: 'paneFarm',
-            taste: 'paneTaste', casino: 'paneCasino', hatch: 'paneHatch', team: 'paneTeam', box: 'paneBox'
+            cap: 'paneCap', xp: 'paneXp', enc: 'paneEnc', drop: 'paneDrop', ug: 'paneUg',
+            taste: 'paneTaste', casino: 'paneCasino', farm: 'paneFarm', hatch: 'paneHatch'
         };
         var TAB_TTL = {
-            cap: '捕捉概率修改', xp: '经验倍率修改', enc: '遭遇概率修改', drop: 'Mega 石预测与掉落',
-            farm: '定点循环刷野生', taste: '彩虹方块口味固定', casino: '游戏城', hatch: '孵蛋预测',
-            team: '配队推荐', box: 'BOX 一览与导出'
+            cap: '捕捉概率修改', xp: '经验倍率修改', enc: '遭遇概率修改', drop: 'Mega 石设置与预测', ug: '地下通道掉落',
+            farm: '定点循环刷野生', taste: '口味显示与调整', casino: '游戏城', hatch: '自动孵蛋与预测'
         };
         function applyCatUi() {
-            if (ui.catPred) ui.catPred.classList.toggle('active', activeCat === 'pred');
-            if (ui.catLoop) ui.catLoop.classList.toggle('active', activeCat === 'loop');
-            if (ui.catTeam) ui.catTeam.classList.toggle('active', activeCat === 'team');
-            if (ui.catMod) ui.catMod.classList.toggle('active', activeCat === 'mod');
-            if (ui.subPred) ui.subPred.classList.toggle('active', activeCat === 'pred');
-            if (ui.subLoop) ui.subLoop.classList.toggle('active', activeCat === 'loop');
-            if (ui.subTeam) ui.subTeam.classList.toggle('active', activeCat === 'team');
-            if (ui.subMod) ui.subMod.classList.toggle('active', activeCat === 'mod');
-            // 循环为独立一级分类（只有一个页面），隐藏多余的二级页签行
-            if (ui.tabBar) ui.tabBar.style.display = (activeCat === 'loop') ? 'none' : '';
+            ui.catMod.classList.toggle('active', activeCat === 'mod');
+            ui.catAuto.classList.toggle('active', activeCat === 'auto');
+            ui.subMod.classList.toggle('active', activeCat === 'mod');
+            ui.subAuto.classList.toggle('active', activeCat === 'auto');
+            ui.catMod.setAttribute('aria-pressed', String(activeCat === 'mod'));
+            ui.catAuto.setAttribute('aria-pressed', String(activeCat === 'auto'));
         }
         function showTab(which) {
-            if (!TAB_TTL[which]) which = 'cap';
+            if (!Object.prototype.hasOwnProperty.call(CAT_OF_TAB, which)) which = 'cap';
             activeTab = which;
-            activeCat = CAT_OF_TAB[which] || 'mod';
+            activeCat = CAT_OF_TAB[which];
             if (activeCat === 'mod') lastModTab = which;
-            if (activeCat === 'pred') lastPredTab = which;
-            if (activeCat === 'team') lastTeamTab = which;
-            Object.keys(TAB_BTN).forEach(function (k) {
-                if (ui[TAB_BTN[k]]) ui[TAB_BTN[k]].classList.toggle('active', k === which);
-                if (ui[TAB_PANE[k]]) ui[TAB_PANE[k]].classList.toggle('active', k === which);
+            if (activeCat === 'auto') lastAutoTab = which;
+            Object.keys(TAB_BTN).forEach(function (key) {
+                var button = ui[TAB_BTN[key]];
+                if (button) {
+                    button.classList.toggle('active', key === which);
+                    button.setAttribute('aria-pressed', String(key === which));
+                }
+                if (ui[TAB_PANE[key]]) ui[TAB_PANE[key]].classList.toggle('active', key === which);
             });
             applyCatUi();
-            if (ui.sub3Team) ui.sub3Team.classList.toggle('active', which === 'team');
-            ui.ttl.textContent = TAB_TTL[which] || TAB_TTL.cap;
+            var sharedDrop = which === 'drop' || which === 'ug';
+            ui.dropShared.hidden = !sharedDrop;
+            ui.dropActions.hidden = !sharedDrop;
+            ui.ttl.textContent = TAB_TTL[which];
             if (which === 'drop') renderPrediction();
+            if (which === 'ug') renderUgOdds();
             if (which === 'enc') renderEnc();
             if (which === 'farm') renderFarm();
             if (which === 'taste') renderTaste();
             if (which === 'casino') renderCasino();
             if (which === 'hatch') renderHatch();
-            if (which === 'team') renderTeam();
-            if (which === 'box') renderBox();
         }
         function showCat(cat) {
-            var tgt = cat === 'pred' ? lastPredTab : cat === 'loop' ? 'farm'
-                : (cat === 'team' && ui.catTeam) ? lastTeamTab : lastModTab;
-            showTab(tgt || (cat === 'team' && ui.catTeam ? 'team' : cat === 'pred' ? 'drop' : cat === 'loop' ? 'farm' : 'cap'));
+            showTab(cat === 'auto' ? lastAutoTab : lastModTab);
         }
-        ui.tabCap.addEventListener('click', function () { showTab('cap'); });
-        ui.tabXp.addEventListener('click', function () { showTab('xp'); });
-        ui.tabEnc.addEventListener('click', function () { showTab('enc'); });
-        ui.tabDrop.addEventListener('click', function () { showTab('drop'); });
-        ui.tabFarm.addEventListener('click', function () { showTab('farm'); });
-        ui.tabTaste.addEventListener('click', function () { showTab('taste'); });
-        if (ui.tabCasino) ui.tabCasino.addEventListener('click', function () { showTab('casino'); });
-        ui.tabHatch.addEventListener('click', function () { showTab('hatch'); });
-        if (ui.tabTeam) ui.tabTeam.addEventListener('click', function () { showTab('team'); });
-        if (ui.tabBox) ui.tabBox.addEventListener('click', function () { showTab('box'); });
-        if (ui.catPred) ui.catPred.addEventListener('click', function () { showCat('pred'); });
-        if (ui.catLoop) ui.catLoop.addEventListener('click', function () { showCat('loop'); });
-        if (ui.catTeam) ui.catTeam.addEventListener('click', function () { showCat('team'); });
-        if (ui.catMod) ui.catMod.addEventListener('click', function () { showCat('mod'); });
+        Object.keys(TAB_BTN).forEach(function (key) {
+            var button = ui[TAB_BTN[key]];
+            if (button) button.addEventListener('click', function () { showTab(key); });
+        });
+        ui.catMod.addEventListener('click', function () { showCat('mod'); });
+        ui.catAuto.addEventListener('click', function () { showCat('auto'); });
+        applyCatUi();
+        for (var navKey in TAB_BTN) {
+            if (ui[TAB_BTN[navKey]]) ui[TAB_BTN[navKey]].setAttribute('aria-pressed', String(navKey === activeTab));
+        }
 
         // 三级导航：页内分组（遭遇 / 掉落 / 游戏城）
         function setSub3(pane, key) {
