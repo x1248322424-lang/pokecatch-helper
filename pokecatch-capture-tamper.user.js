@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.9.4
+// @version      2.9.5
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -648,7 +648,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.9.4';
+    var SCRIPT_VERSION = '2.9.5';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -787,7 +787,7 @@
             name: '世界首领', desc: '世界首领阿尔宙斯一阶段破盾（3 队 × 6 只不重复，共 18 只）',
             teamSize: 18, levelCap: 100, maxLegends: -1, maxMegas: -1, gauntlet: false, speed: false, metric: 'worldboss',
             searchStd: '3 队 × 6 只 · 同队不重复且遵守互斥', searchDeep: '参考站 deep 档',
-            notes: ['18 只 = 3 队 × 6 只，不重复', '每队伤害受当日加成与浮动影响', '每次攻击只上 1 队 6 只：切第1/2/3队逐队一键上场', '以三日总伤破盾为目标']
+            notes: ['18 只 = 3 队 × 6 只，不重复', '游戏同队唯一规则：每队最多 1 只 Mega 形态 / 1 次超级进化（3 队合计最多 3 只 Mega）', '每队伤害受当日加成与浮动影响', '每次攻击只上 1 队 6 只：切第1/2/3队逐队一键上场', '以三日总伤破盾为目标']
         },
         bloc: {
             name: '宝可方块首领', desc: '宝可方块首领战（10 只 · 150 秒实时战 · 按口味配队）',
@@ -2171,6 +2171,7 @@
             T.notes = [
                 '世界首领 #493 阿尔宙斯 · 一阶段护盾 ' + wbCtx0.hp + '（第 ' + wbCtx0.edition + ' 期 · ' + wbCtx0.source + ' · 当日 boost ×' + wbCtx0.boost.toFixed(1) + '）',
                 '单只战力按攻击 / 特攻、异色与等阶加成计算',
+                '游戏同队唯一规则：每队最多 1 只 Mega 形态（所有 Mega 形态共用同队唯一键；3 队合计最多 3 只 Mega）',
                 '单队约 20–80 秒 · 三日总伤 = 单日 × 3 · 每队 ±' + Math.round(wbCtx0.spread * 100) + '% 浮动'
             ];
         } else if (modeKey === 'bloc') {
@@ -4862,14 +4863,17 @@
             return (b.score - a.score) || (b.bst - a.bst) || (a.id - b.id);
         });
         var picked = [], pickedIds = {}, legendN = 0, megaFormN = 0, covered = {}, target = mode.teamSize;
+        // 游戏 Game.beingOf：所有 Mega 形态共用 "mega" 唯一键 → 每队最多 1 只 Mega 形态
+        // 世界首领 3 队合计最多 3 只；其余单队模式（含 tower / bloc）最多 1 只
+        var megaFormCap = (mode.metric === 'worldboss') ? 3 : 1;
         while (picked.length < target) {
             var best = null, bestVal = -1;
             for (var i = 0; i < sorted.length; i++) {
                 var r = sorted[i];
                 if (r.inTeam || pickedIds[r.id]) continue;
                 if (r.isLegend && cap >= 0 && legendN >= cap) continue;
-                // 游戏规则：同一队最多 1 只 Mega 形态（EventTeam 的 keepOne 会阻挡第二只）
-                if (r.isMegaForm && megaCap >= 0 && megaFormN >= megaCap) continue;
+                // 游戏规则：同一队最多 1 只 Mega 形态（Game.beingOf 返回 'mega'，keepOne 会阻挡第二只）
+                if (r.isMegaForm && megaFormN >= megaFormCap) continue;
                 var apart = false;
                 for (var j = 0; j < picked.length; j++) {
                     if (recTeamApart(r.id, picked[j].id)) { apart = true; break; }
@@ -4891,10 +4895,11 @@
         }
         // 超级进化建议：成型档按模式上限从入选中挑（优先已持有对应石头的成员；已「卸下超级石」的成员跳过）
         // 已是 Mega 形态的成员本身占 1 个超级进化名额；未进化形态仅在还有名额且持有未消耗超级石时安排
-        function applyMega(list) {
+        function applyMega(list, capOverride) {
             list.forEach(function (r) { r.megaPick = false; });
             var n = 0;
-            if (megaCap === 0) return n;
+            var cap = (typeof capOverride === 'number') ? capOverride : (megaCap < 0 ? 1 : megaCap);
+            if (cap === 0) return n;
             list.forEach(function (r) {
                 if (r.isMegaForm) { r.megaPick = true; n++; }
             });
@@ -4904,7 +4909,7 @@
                 return (Number(b.mega.owned) - Number(a.mega.owned)) || ((b.megaScore || b.score) - (a.megaScore || a.score));
             });
             for (var mi = 0; mi < cand.length; mi++) {
-                if (megaCap >= 0 && n >= megaCap) break;
+                if (cap >= 0 && n >= cap) break;
                 cand[mi].megaPick = true;
                 n++;
             }
@@ -4994,21 +4999,22 @@
             if (r.isLegend) legendN++;
             r.types.forEach(function (t) { covered[t] = 1; });
         });
-        var megaN = applyMega(picked);
+        var megaN = 0;
         // 世界首领：将 18 只分 3 队（每队 6 只），在若干分组方案里选 Σ伤害 最大者（不是无条件蛇形）
+        // 游戏同队唯一规则（Game.beingOf）：所有 Mega 形态共用 "mega" 键 → 每队最多 1 只 Mega 形态 / 1 次超级进化
         var wb = null;
         if (mode.metric === 'worldboss') {
-            var sortedWb = picked.slice().sort(function (a, b) { return b.power - a.power; });
-            // 方案1：蛇形平衡分组（参考站默认）
-            var snakeTeams = [[], [], []];
-            sortedWb.forEach(function (r, idx) {
-                var round = Math.floor(idx / 3), pos = idx % 3;
-                var ti = round % 2 === 0 ? pos : 2 - pos;
-                snakeTeams[ti].push(r);
-            });
-            // 方案2：按战力降序 6 只一队（目标 Σg(队伍战力) 为凸函数，集中强队总伤更高）
-            var chunkTeams = [[], [], []];
-            sortedWb.forEach(function (r, idx) { chunkTeams[Math.floor(idx / 6) % 3].push(r); });
+            function wbTeamOk(tm) {
+                if (tm.length > 6) return false;
+                var mg = 0;
+                for (var z = 0; z < tm.length; z++) {
+                    if (tm[z].isMegaForm && ++mg > 1) return false;
+                    for (var y = 0; y < z; y++) {
+                        if (recTeamApart(tm[z].id, tm[y].id)) return false;
+                    }
+                }
+                return true;
+            }
             function wbTeamEval(tm) {
                 var ev = recEvalWorldBossTeam(tm);
                 return { ev: ev, dmg: ev.expectedDamage };
@@ -5018,36 +5024,74 @@
                 gs.forEach(function (tm) { var e = wbTeamEval(tm); evs.push(e.ev); total += e.ev.expectedDamage; });
                 return { total: total, evs: evs };
             }
-            var candGroups = [];
-            if (snakeTeams[0].length || snakeTeams[1].length || snakeTeams[2].length) candGroups.push(snakeTeams);
-            if (chunkTeams[0].length || chunkTeams[1].length || chunkTeams[2].length) candGroups.push(chunkTeams);
-            // 方案3：逐只贪心放入当前 Σg 增量最大的队伍（每队 ≤6）
-            var greedyTeams = [[], [], []];
-            sortedWb.forEach(function (r) {
-                var bestTi = -1, bestInc = -1;
-                for (var gi = 0; gi < 3; gi++) {
-                    if (greedyTeams[gi].length >= 6) continue;
-                    var before = recEvalWorldBossTeam(greedyTeams[gi]).expectedDamage;
-                    var after = recEvalWorldBossTeam(greedyTeams[gi].concat([r])).expectedDamage;
-                    if (after - before > bestInc) { bestInc = after - before; bestTi = gi; }
-                }
-                if (bestTi >= 0) greedyTeams[bestTi].push(r);
-            });
-            if (greedyTeams[0].length || greedyTeams[1].length || greedyTeams[2].length) {
-                var gFull = true;
-                greedyTeams.forEach(function (tm) { if (tm.length > 6) gFull = false; });
-                if (gFull) candGroups.push(greedyTeams);
+            var sortedWb = picked.slice().sort(function (a, b) { return b.power - a.power; });
+            var wbMegas = sortedWb.filter(function (r) { return r.isMegaForm; });
+            var wbRest = sortedWb.filter(function (r) { return !r.isMegaForm; });
+            // 方案1：Mega 分置 3 队 + 其余按战力蛇形补位
+            function wbRestSnake(base, rest) {
+                var i = 0;
+                rest.forEach(function (r) {
+                    for (var k = 0; k < 3; k++) {
+                        var gi = (i + k) % 3;
+                        if (base[gi].length < 6) { base[gi].push(r); i++; return; }
+                    }
+                });
+                return base;
             }
+            // 方案2：Mega 分置 3 队 + 其余按战力降序集中填满一队再填下一队（Σg 为凸函数）
+            function wbRestChunk(base, rest) {
+                var gi = 0;
+                rest.forEach(function (r) {
+                    while (gi < 3 && base[gi].length >= 6) gi++;
+                    if (gi < 3) base[gi].push(r);
+                });
+                return base;
+            }
+            // 方案3：Mega 分置 3 队 + 其余逐只贪心放入 Σg 增量最大的合法队伍
+            function wbRestGreedy(base, rest) {
+                rest.forEach(function (r) {
+                    var bestTi = -1, bestInc = -1;
+                    for (var gi = 0; gi < 3; gi++) {
+                        var trial = base[gi].concat([r]);
+                        if (!wbTeamOk(trial)) continue;
+                        var inc = recEvalWorldBossTeam(trial).expectedDamage - recEvalWorldBossTeam(base[gi]).expectedDamage;
+                        if (inc > bestInc) { bestInc = inc; bestTi = gi; }
+                    }
+                    if (bestTi >= 0) base[bestTi].push(r);
+                });
+                return base;
+            }
+            var megaPerm = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+            var fillers = [wbRestSnake, wbRestChunk, wbRestGreedy];
+            var candGroups = [], seen = {};
+            megaPerm.forEach(function (perm) {
+                fillers.forEach(function (fill) {
+                    var gs = [[], [], []];
+                    wbMegas.forEach(function (r, mi) { if (mi < 3) gs[perm[mi]].push(r); });
+                    fill(gs, wbRest);
+                    if (!gs.every(wbTeamOk)) return;
+                    var sig = gs.map(function (tm) { return tm.map(function (r) { return r.id; }).join(','); }).join('|');
+                    if (!seen[sig]) { seen[sig] = 1; candGroups.push(gs); }
+                });
+            });
             var bestGroups = null, bestTotal = -1, bestEvs = null;
             candGroups.forEach(function (gs) {
                 var sc = wbScoreGroups(gs);
                 if (sc.total > bestTotal) { bestTotal = sc.total; bestGroups = gs; bestEvs = sc.evs; }
             });
-            var teams = bestGroups || snakeTeams;
+            // 兜底：仅当没有任何合法分组（如极端候选不足）时按蛇形拆队，仍逐队约束 Mega
+            var teams = bestGroups || [[], [], []];
+            if (!bestGroups) sortedWb.forEach(function (r, idx) {
+                for (var k = 0; k < 3; k++) {
+                    var ti = (idx + k) % 3;
+                    if (teams[ti].length < 6 && wbTeamOk(teams[ti].concat([r]))) { teams[ti].push(r); break; }
+                }
+            });
             var dailyBase = 0, teamEvals = [];
             teams.forEach(function (tm, ti) {
                 var ev = (bestEvs && bestEvs[ti]) || recEvalWorldBossTeam(tm);
                 teamEvals.push(ev);
+                megaN += applyMega(tm, 1);
                 tm.forEach(function (r) { r.wbTeam = ti + 1; r.wbDur = ev.durationS; r.wbDmg = Math.round(r.power * ev.durationS); });
                 dailyBase += ev.expectedDamage;
             });
@@ -5064,6 +5108,8 @@
                 spread: wbCtx.spread, pctLo: daily * 3 * (1 - num(wbCtx.spread, 0.1)) / Math.max(1, wbCtx.hp) * 100,
                 pctHi: daily * 3 * (1 + num(wbCtx.spread, 0.1)) / Math.max(1, wbCtx.hp) * 100
             };
+        } else {
+            megaN = applyMega(picked);
         }
         // ---- 招式不一致检测：推荐最优招式 vs 排除禁用后的当前实战招式
         picked.forEach(function (r) {
@@ -20591,6 +20637,13 @@
                 enc: function (id) { return encPokeName(id); },
                 hatch: function (id) { return hatchMonName(id); },
                 formBase: function (id) { return recFormBaseId(id); },
+                megaBase: function (id) { return recMegaBaseId(id); }
+            };
+            pcNameHost.__pcRecCheck = {
+                buildPlan: function (box, modeKey, tier, strategy, save) { return recBuildPlan(box, modeKey, tier, strategy, save); },
+                modeSetup: function (modeKey, tier, strategy, save) { return recModeSetup(modeKey, tier, strategy, save); },
+                evalTeam: function (team) { return recEvalWorldBossTeam(team); },
+                apart: function (a, b) { return recTeamApart(a, b); },
                 megaBase: function (id) { return recMegaBaseId(id); }
             };
         }
