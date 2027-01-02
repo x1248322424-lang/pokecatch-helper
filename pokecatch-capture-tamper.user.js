@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokeCatch 全能助手
 // @namespace    https://pokecatch-online.app/
-// @version      2.9.5
+// @version      2.9.6
 // @description  PokeCatch 助手：配队与掉落预测、定点循环、自动孵蛋，以及捕捉 / 经验 / 遭遇 / 口味等数值修改。
 // @homepageURL  https://github.com/x1248322424-lang/pokecatch-helper
 // @downloadURL  https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js
@@ -648,7 +648,7 @@
     var lastTeamTab = 'team';
     var sub3State = { enc: 'cur', drop: 'pred', casino: 'slot' }; // 三级页签：各页内分组当前项
     var panelOpen = false;
-    var SCRIPT_VERSION = '2.9.5';
+    var SCRIPT_VERSION = '2.9.6';
     var SCRIPT_UPDATE_PAGE = 'https://raw.githubusercontent.com/x1248322424-lang/pokecatch-helper/main/pokecatch-capture-tamper.user.js';
     var updBusy = false;
     var updToastTimer = 0;
@@ -787,7 +787,7 @@
             name: '世界首领', desc: '世界首领阿尔宙斯一阶段破盾（3 队 × 6 只不重复，共 18 只）',
             teamSize: 18, levelCap: 100, maxLegends: -1, maxMegas: -1, gauntlet: false, speed: false, metric: 'worldboss',
             searchStd: '3 队 × 6 只 · 同队不重复且遵守互斥', searchDeep: '参考站 deep 档',
-            notes: ['18 只 = 3 队 × 6 只，不重复', '游戏同队唯一规则：每队最多 1 只 Mega 形态 / 1 次超级进化（3 队合计最多 3 只 Mega）', '每队伤害受当日加成与浮动影响', '每次攻击只上 1 队 6 只：切第1/2/3队逐队一键上场', '以三日总伤破盾为目标']
+            notes: ['18 只 = 3 队 × 6 只，不重复', '游戏同队唯一规则：每队最多 1 只 Mega 形态 / 1 次超级进化（3 队合计最多 3 只 Mega）', '阿尔宙斯不能出战世界首领（游戏：阿尔宙斯不能对战阿尔宙斯）', '每队伤害受当日加成与浮动影响', '每次攻击只上 1 队 6 只：切第1/2/3队逐队一键上场', '以三日总伤破盾为目标']
         },
         bloc: {
             name: '宝可方块首领', desc: '宝可方块首领战（10 只 · 150 秒实时战 · 按口味配队）',
@@ -808,7 +808,7 @@
     // 自动配队优先级（参考站 autoBuildTeamFromBox / autoOptimizeCustomBans / progression.js）
     var REC_AUTO_RULES = [
         '① 只从己方 BOX 选取；超级进化需持有对应超级石',
-        '② 满足队伍人数、传说上限、超级进化上限与互斥限制',
+        '② 满足队伍人数、传说上限、超级进化上限、阿尔宙斯限制（每队最多 1 只；世界首领 / 阿尔宙斯战不可出战）与互斥限制',
         '③ 入门档按 0 阶 / 无异色 / 无口味评估；成型档按实际等阶、异色、口味与超级石评估',
         '④ 支持速杀的模式在胜率 ≥95% 时优先压低平均回合；其余按层数 / 伤害 / 总伤评分',
         '⑤ 自动禁用会降低胜率或推进层数的变化技'
@@ -1897,7 +1897,7 @@
             T.notes = [
                 '传说目标：' + lf.desc + (sp ? ' · 属性 ' + recTypeNames(sp.types) + ' · BST ' + sp.bst : ''),
                 lf.isRoam ? '游走传说：无区域升阶光环' : (lf.hasAura ? '区域内传说：对手带升阶光环（按实际 BOX 等阶与属性克制评分）' : '特殊传说战：无升阶光环'),
-                '6 只满编 · 不限传说上限' + (lf.foeId === 493 ? ' · 阿尔宙斯捕获：按特防口径评估' : '')
+                '6 只满编 · 不限传说上限' + (lf.foeId === 493 ? ' · 阿尔宙斯捕获：按特防口径评估 · 己方阿尔宙斯不可出战（阿尔宙斯不能对战阿尔宙斯）' : '')
             ];
         } else if (modeKey === 'legend_elite') {
             var lelf = recLegendInfo(o.legendEliteKey);
@@ -2171,6 +2171,7 @@
             T.notes = [
                 '世界首领 #493 阿尔宙斯 · 一阶段护盾 ' + wbCtx0.hp + '（第 ' + wbCtx0.edition + ' 期 · ' + wbCtx0.source + ' · 当日 boost ×' + wbCtx0.boost.toFixed(1) + '）',
                 '单只战力按攻击 / 特攻、异色与等阶加成计算',
+                '阿尔宙斯不能出战世界首领（己方阿尔宙斯不可上阵；游戏：阿尔宙斯不能对战阿尔宙斯）',
                 '游戏同队唯一规则：每队最多 1 只 Mega 形态（所有 Mega 形态共用同队唯一键；3 队合计最多 3 只 Mega）',
                 '单队约 20–80 秒 · 三日总伤 = 单日 × 3 · 每队 ±' + Math.round(wbCtx0.spread * 100) + '% 浮动'
             ];
@@ -2718,6 +2719,11 @@
         var b = Math.floor(n / 100), f = n % 100;
         if (f <= 0) return 0;
         return (b >= 1 && b <= 1025) ? b : 0;
+    }
+    // 阿尔宙斯：本体 493 与 18 种石板形态 49301–49317（游戏 Game.isArceus：id===493 || FORMS.baseOf(id)===493）
+    function recIsArceusId(id) {
+        var n = +id;
+        return n === 493 || recFormBaseId(n) === 493;
     }
     function recMegaState(save, id) {
         var mb = recMegaBaseId(id);
@@ -4798,6 +4804,34 @@
         }
         var cap = setup.maxLegends;
         var megaCap = setup.maxMegas;
+        // 阿尔宙斯规则（对齐游戏 Game.isArceus / WorldBoss / Underground.godRest）：
+        //   · 世界首领与以阿尔宙斯（#493）为对手的传说战：己方阿尔宙斯不可出战（"Arceus ne peut pas affronter Arceus."）
+        //   · 每支队伍最多 1 只阿尔宙斯（"Un seul Arceus par équipe."，本体与 18 种石板形态一起计数）
+        //   · 地下通道：同一异色状态下阿尔宙斯每日仅 1 只可出发 / 已在探险中时其余形态不可选（godRest: day / out）
+        var arcFoeTarget = (modeKey === 'world_boss') ||
+            ((modeKey === 'legend_capture' || modeKey === 'legend_elite') && !!(setup.target && setup.target.bossIds && +setup.target.bossIds[0] === 493));
+        var ugArcDay = null, ugArcOut = null;
+        if (modeKey === 'underground' && ugExBuild) {
+            ugArcDay = {}; ugArcOut = {};
+            var arcByUid = {};
+            (box && Array.isArray(box.list) ? box.list : []).forEach(function (m) {
+                if (m && m.uid != null && recIsArceusId(m.id)) arcByUid[String(m.uid)] = m.shiny ? 1 : 0;
+            });
+            Object.keys(ugExBuild.used || {}).forEach(function (u) {
+                if (arcByUid[u] != null) ugArcDay[arcByUid[u]] = 1;
+            });
+            Object.keys(ugExBuild.trip || {}).forEach(function (u) {
+                if (arcByUid[u] != null) ugArcOut[arcByUid[u]] = 1;
+            });
+            var underSave = (save && save.under && typeof save.under === 'object') ? save.under : null;
+            if (underSave && Array.isArray(underSave.slots)) {
+                underSave.slots.forEach(function (sl) {
+                    ((sl && Array.isArray(sl.mons)) ? sl.mons : []).forEach(function (m) {
+                        if (m && recIsArceusId(m.id)) ugArcOut[m.shiny ? 1 : 0] = 1;
+                    });
+                });
+            }
+        }
         // 地下通道：按主题真实野生池计算属性克制（不是把 3 个主题属性连乘）
         var ugPoolScore = null;
         if (modeKey === 'underground') {
@@ -4823,6 +4857,7 @@
                 return { mon: mon, id: mon.id, name: nm, sp: null, bst: 0, eligible: false, inTeam: false, megaPick: false, score: 0, power: 0, reason: '无基础数据' };
             }
             var isLegend = sp.legendary || sp.mythical;
+            var isArceus = recIsArceusId(mon.id);
             var megaBaseId = recMegaBaseId(mon.id);
             var isMegaForm = megaBaseId > 0;
             var mega = recMegaState(save, mon.id);
@@ -4843,7 +4878,7 @@
             var row = {
                 mon: mon, id: mon.id, name: nm, sp: sp, bst: sp.bst,
                 types: sp.types.slice(), typeNames: recTypeNames(sp.types),
-                isLegend: isLegend, isMegaForm: isMegaForm, megaBaseId: megaBaseId, mega: mega, megaOff: megaOff(mon), tasteRule: recTasteRule(sp, preferSpd),
+                isLegend: isLegend, isArceus: isArceus, isMegaForm: isMegaForm, megaBaseId: megaBaseId, mega: mega, megaOff: megaOff(mon), tasteRule: recTasteRule(sp, preferSpd),
                 score: ev.score, power: ev.power, total: ev.total, stats: ev.stats, eff: ev.eff || 1,
                 megaSp: rowMegaSp, megaScore: rowMegaEv ? rowMegaEv.score : null,
                 eligible: true, reason: '', inTeam: false, megaPick: false, pickScore: 0, moveChk: null
@@ -4855,6 +4890,9 @@
             else if (isMegaForm && megaCap === 0) { row.eligible = false; row.reason = modeKey === 'progression' ? '开荒期禁用超级进化（Mega 形态）' : '本模式禁用超级进化（Mega 形态）'; }
             var dexCheckId = isMegaForm ? megaBaseId : mon.id;
             if (row.eligible && setup.candyCapDex > 0 && dexCheckId > setup.candyCapDex) { row.eligible = false; row.reason = '超出进度敌方池上限 #' + setup.candyCapDex; }
+            if (row.eligible && isArceus && arcFoeTarget) { row.eligible = false; row.reason = '阿尔宙斯不能对战阿尔宙斯（己方阿尔宙斯不可出战）'; }
+            if (row.eligible && isArceus && ugArcOut && ugArcOut[mon.shiny ? 1 : 0]) { row.eligible = false; row.reason = '阿尔宙斯已在探险中（同异色每日仅 1 只可出发）'; }
+            if (row.eligible && isArceus && ugArcDay && ugArcDay[mon.shiny ? 1 : 0]) { row.eligible = false; row.reason = '阿尔宙斯今日已出发（同异色每日仅 1 只可出发）'; }
             if (row.eligible && ugExBuild && mon.uid != null && ugExBuild.uidSet[String(mon.uid)]) { row.eligible = false; row.reason = '今日已出战 / 远征中（地下通道自动排除）'; }
             if (row.eligible && wbUsedMap && mon.uid != null && wbUsedMap[String(mon.uid)]) { row.eligible = false; row.reason = '今日已攻击（休息中，明日恢复）'; }
             return row;
@@ -4862,7 +4900,7 @@
         var sorted = rows.filter(function (r) { return r.eligible; }).sort(function (a, b) {
             return (b.score - a.score) || (b.bst - a.bst) || (a.id - b.id);
         });
-        var picked = [], pickedIds = {}, legendN = 0, megaFormN = 0, covered = {}, target = mode.teamSize;
+        var picked = [], pickedIds = {}, legendN = 0, megaFormN = 0, arceusN = 0, covered = {}, target = mode.teamSize;
         // 游戏 Game.beingOf：所有 Mega 形态共用 "mega" 唯一键 → 每队最多 1 只 Mega 形态
         // 世界首领 3 队合计最多 3 只；其余单队模式（含 tower / bloc）最多 1 只
         var megaFormCap = (mode.metric === 'worldboss') ? 3 : 1;
@@ -4874,6 +4912,8 @@
                 if (r.isLegend && cap >= 0 && legendN >= cap) continue;
                 // 游戏规则：同一队最多 1 只 Mega 形态（Game.beingOf 返回 'mega'，keepOne 会阻挡第二只）
                 if (r.isMegaForm && megaFormN >= megaFormCap) continue;
+                // 游戏规则：同一队最多 1 只阿尔宙斯（"Un seul Arceus par équipe."，本体与石板形态同计）
+                if (r.isArceus && arceusN >= 1) continue;
                 var apart = false;
                 for (var j = 0; j < picked.length; j++) {
                     if (recTeamApart(r.id, picked[j].id)) { apart = true; break; }
@@ -4891,6 +4931,7 @@
             pickedIds[best.id] = 1;
             if (best.isLegend) legendN++;
             if (best.isMegaForm) megaFormN++;
+            if (best.isArceus) arceusN++;
             best.types.forEach(function (t) { covered[t] = 1; });
         }
         // 超级进化建议：成型档按模式上限从入选中挑（优先已持有对应石头的成员；已「卸下超级石」的成员跳过）
@@ -4959,6 +5000,14 @@
                             trial.forEach(function (x) { if (x.isMegaForm) lmg++; });
                             if (lmg > megaCap) continue;
                         }
+                        // 每队最多 1 只阿尔宙斯（换入后同样校验）
+                        if (cand.isArceus) {
+                            var lan = 0;
+                            trial.forEach(function (x) { if (x.isArceus) lan++; });
+                            if (lan > 1) continue;
+                        }
+                        // 以阿尔宙斯为对手时己方阿尔宙斯不可出战（换入时同样校验）
+                        if (cand.isArceus && arcFoeTarget) continue;
                         var apartOk = true, dupId = false;
                         for (var tj = 0; tj < trial.length; tj++) {
                             if (tj === slot) continue;
@@ -5006,9 +5055,10 @@
         if (mode.metric === 'worldboss') {
             function wbTeamOk(tm) {
                 if (tm.length > 6) return false;
-                var mg = 0;
+                var mg = 0, ac = 0;
                 for (var z = 0; z < tm.length; z++) {
                     if (tm[z].isMegaForm && ++mg > 1) return false;
+                    if (tm[z].isArceus && ++ac > 1) return false;
                     for (var y = 0; y < z; y++) {
                         if (recTeamApart(tm[z].id, tm[y].id)) return false;
                     }
@@ -16576,7 +16626,7 @@
             }
             parts.sort(function (a, b) { return String(a[0] + '|' + a[1]).localeCompare(String(b[0] + '|' + b[1])); });
             return JSON.stringify([
-                'ugpick-v3', thKey, start, recUgUnderN(save), tier || 'luxury',
+                'ugpick-v4', thKey, start, recUgUnderN(save), tier || 'luxury',
                 setup.allowLvUp ? 1 : 0, setup.allowRankUp ? 1 : 0, setup.capLevel || 100,
                 setup.maxLegends, setup.maxMegas, setup.teamSize, parts
             ]);
@@ -16585,7 +16635,7 @@
     function recUgPickCloneRow(r) {
         return {
             id: r.id, name: r.name, sp: r.sp, mon: r.mon, mega: r.mega, megaOff: r.megaOff,
-            isLegend: r.isLegend, isMegaForm: !!r.isMegaForm, megaBaseId: r.megaBaseId || 0,
+            isLegend: r.isLegend, isArceus: !!r.isArceus, isMegaForm: !!r.isMegaForm, megaBaseId: r.megaBaseId || 0,
             score: r.score, megaScore: r.megaScore, bst: r.bst,
             types: r.types, eligible: r.eligible, megaPick: false
         };
@@ -16618,7 +16668,7 @@
     function recUgPickConstraintOk(list, cap, megaCap, setup, targetSize) {
         if (!Array.isArray(list) || !list.length) return false;
         if (targetSize && list.length > targetSize) return false;
-        var ids = {}, uids = {}, legendN = 0, megaN = 0;
+        var ids = {}, uids = {}, legendN = 0, megaN = 0, arceusN = 0;
         for (var i = 0; i < list.length; i++) {
             var r = list[i], m = (r && r.mon) || {};
             if (!r || !r.sp) return false;
@@ -16630,12 +16680,15 @@
             }
             if (r.isLegend) legendN++;
             if (r.isMegaForm) megaN++;
+            if (r.isArceus) arceusN++;
             for (var j = 0; j < list.length; j++) {
                 if (j !== i && list[j] && recTeamApart(r.id, list[j].id)) return false;
             }
         }
         if (cap >= 0 && legendN > cap) return false;
         if (setup && setup.maxLegends >= 0 && legendN > setup.maxLegends) return false;
+        // 游戏规则：同一队最多 1 只阿尔宙斯（Underground.canSend → "Un seul Arceus par équipe."）
+        if (arceusN > 1) return false;
         var mcap = (typeof megaCap === 'number') ? megaCap : (setup ? setup.maxMegas : -1);
         if (mcap === 0 && megaN > 0) return false;
         if (mcap > 0 && megaN > mcap) return false;
